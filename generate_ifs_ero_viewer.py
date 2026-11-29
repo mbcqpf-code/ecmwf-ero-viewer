@@ -847,9 +847,9 @@ def process_ensemble_cycle(init_dt, climo_ds, imfc_climo_ds=None):
         term_m = 0.5 * m_climo + 0.5 * m_abs
         term_t_mfc = np.clip(st["imfc_24h"] / 20.0, 0.0, 2.0) * (1.0 + 0.25 * np.clip(st["persist_hrs"] / 9.0, 0.0, 1.5))
 
-        # 7. Pure Environmental Composite (FFEI: PW + PW Anomaly + 850 MFC + 850 CAPE FC — NO QPF)
-        term_t_cfc = np.clip(0.35 + 0.65 * np.sqrt(np.maximum(st["icfc_24h"], 0.0) / 4.0), 0.35, 1.85)
-        ffei_members = (term_m * term_t_mfc * term_t_cfc) ** 0.75
+        # 7. Pure Environmental Composite (FFEI: Convective-Weighted PW + PW Climo + 850 MFC + 850 CAPE FC — NO QPF)
+        term_t_cfc = np.clip(0.15 + 0.85 * np.sqrt(np.maximum(st["icfc_24h"], 0.0) / 3.0), 0.15, 2.20)
+        ffei_members = (term_m ** 0.60) * (term_t_mfc ** 0.65) * (term_t_cfc ** 1.15)
 
         ffei_mean = ffei_members.mean(axis=0)
         ffei_p90 = np.percentile(ffei_members, 90, axis=0)
@@ -1358,7 +1358,7 @@ def build_frontend_html(dest_path):
         <div class="help-section">
           <h4>🌿 Env Composite (Pure Environmental Index — FFEI, No QPF)</h4>
           <div class="help-item">
-            <b>What It Measures:</b> A QPF-independent 24-hr (12Z–12Z) environmental composite computed member-by-member from raw PWAT, ERA5 PWAT anomaly, 24-hr integrated 850 hPa Moisture Flux Convergence (+ persistence), and 24-hr integrated 850 hPa CAPE Flux Convergence. Highlights favorable synoptic/mesoscale ingredients even where parameterized model QPF under-performs.
+            <b>What It Measures:</b> A QPF-independent, convective-weighted 24-hr (12Z–12Z) environmental composite computed member-by-member from raw PWAT, ERA5 PWAT anomaly, 24-hr integrated 850 hPa Moisture Flux Convergence (+ persistence), and heavily weighted 24-hr integrated 850 hPa CAPE Flux Convergence. Suppresses stable/cold-side rain to isolate convective inflow corridors even where parameterized model QPF under-performs.
           </div>
           <div class="help-item">
             <b>Value Scale (General Guidance):</b> <b>&lt; 0.50</b> = marginal/isolated ingredients; <b>0.50–1.00</b> = developing or localized overlap; <b>1.00–2.00</b> = notable multi-ingredient overlap; <b>2.00–3.00</b> = high-end overlap typical of organized training/LLJ MCS setups; <b>≥ 3.00</b> = extreme environmental alignment.
