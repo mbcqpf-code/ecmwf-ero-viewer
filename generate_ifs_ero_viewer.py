@@ -841,7 +841,7 @@ def process_ensemble_cycle(init_dt, climo_ds, imfc_climo_ds=None):
             f"{p_id}_cfc850_p90.png", current_run_dir
         )
 
-        # Shared normalized terms for composites (unchanged)
+        # Shared normalized terms for composites (keeping fixed 20 g/kg IMFC baseline for now)
         m_climo = np.clip(st["max_pw"] / np.maximum(thresh_p90[np.newaxis, :, :], 0.25), 0.0, 1.6)
         m_abs = np.clip(st["max_pw"] / 1.50, 0.4, 1.5)
         term_m = 0.5 * m_climo + 0.5 * m_abs
@@ -1323,15 +1323,9 @@ def build_frontend_html(dest_path):
         </div>
 
         <div class="help-section">
-          <h4>💧 PWAT (Raw Inches &amp; ERA5 1950–2025 Climatological Percentiles)</h4>
+          <h4>🔥 850 hPa CAPE Flux Convergence &amp; Transport</h4>
           <div class="help-item">
-            <b>PWAT (in) — Mean &amp; 90th Pct:</b> Ensemble mean and 90th percentile 24-hour maximum Precipitable Water (inches).
-          </div>
-          <div class="help-item">
-            <b>PWAT Climo — Mean Rank &amp; 90th Rank:</b> Exact historical percentile rank (75th–100th) of the forecast PW plume compared against 76 years (1950–2025) of ERA5 daily max PW within a 15-day moving calendar window.
-          </div>
-          <div class="help-item">
-            <b>PWAT Climo — Prob &gt;90th &amp; Prob &gt;99th:</b> Percentage of ensemble members exceeding the local climatological 90th or 99th percentile PW threshold.
+            <b>Mean &amp; 90th Pct:</b> Time-integrated positive 850 hPa CAPE Flux Convergence (<code>-∇·(MUCAPE × V850)</code>, in kJ/kg) over 24 hours, overlaid with 24-hour vector-mean instability transport arrows (<code>MUCAPE × V850</code>). Isolates zones where low-level flow advects upstream instability into a lifting boundary while filtering out stable-to-unstable gradients.
           </div>
         </div>
 
@@ -1349,9 +1343,15 @@ def build_frontend_html(dest_path):
         </div>
 
         <div class="help-section">
-          <h4>🔥 850 hPa CAPE Flux Convergence &amp; Transport</h4>
+          <h4>💧 PWAT (Raw Inches &amp; ERA5 1950–2025 Climatological Percentiles)</h4>
           <div class="help-item">
-            <b>Mean &amp; 90th Pct:</b> Time-integrated positive 850 hPa CAPE Flux Convergence (<code>-∇·(MUCAPE × V850)</code>, in kJ/kg) over 24 hours, overlaid with 24-hour vector-mean instability transport arrows (<code>MUCAPE × V850</code>). Isolates zones where low-level flow advects upstream instability into a lifting boundary while filtering out stable-to-unstable gradients.
+            <b>PWAT (in) — Mean &amp; 90th Pct:</b> Ensemble mean and 90th percentile 24-hour maximum Precipitable Water (inches).
+          </div>
+          <div class="help-item">
+            <b>PWAT Climo — Mean Rank &amp; 90th Rank:</b> Exact historical percentile rank (75th–100th) of the forecast PW plume compared against 76 years (1950–2025) of ERA5 daily max PW within a 15-day moving calendar window.
+          </div>
+          <div class="help-item">
+            <b>PWAT Climo — Prob &gt;90th &amp; Prob &gt;99th:</b> Percentage of ensemble members exceeding the local climatological 90th or 99th percentile PW threshold.
           </div>
         </div>
 
@@ -1376,7 +1376,7 @@ def build_frontend_html(dest_path):
   </div>
 
   <div class="footer">
-    Shortcuts: <kbd>←</kbd> / <kbd>→</kbd> Step Product &nbsp;|&nbsp; <kbd>↑</kbd> / <kbd>↓</kbd> Trend Cycles (dprog/dt with Valid Time Lock) &nbsp;|&nbsp; <kbd>S</kbd> Split View &nbsp;|&nbsp; <kbd>?</kbd> Guide
+    Shortcuts: <kbd>1</kbd>–<kbd>5</kbd> Valid Period &nbsp;|&nbsp; <kbd>←</kbd> / <kbd>→</kbd> Step Product &nbsp;|&nbsp; <kbd>↑</kbd> / <kbd>↓</kbd> Trend Cycles (dprog/dt with Valid Time Lock) &nbsp;|&nbsp; <kbd>S</kbd> Split View &nbsp;|&nbsp; <kbd>?</kbd> Guide
   </div>
 
   <script>
@@ -1389,6 +1389,7 @@ def build_frontend_html(dest_path):
     const preloadedImages = new Map();
 
     const PRODUCT_GROUPS = [
+      // ROW 1: Raw Fields (QPF -> MUCAPE -> CAPE FC -> MFC -> PW)
       {
         group: '3-Hr QPF',
         items: [
@@ -1408,10 +1409,36 @@ def build_frontend_html(dest_path):
         ]
       },
       {
+        group: '850 CAPE FC',
+        items: [
+          { id: 'cfc850_mean', name: 'Mean', fullName: '850 CAPE FC Mean' },
+          { id: 'cfc850_p90',  name: '90th Pct', fullName: '850 CAPE FC 90th Pct' }
+        ]
+      },
+      {
+        group: '850 MFC',
+        items: [
+          { id: 'mfc850_mean', name: 'Mean', fullName: '850 MFC Mean' },
+          { id: 'mfc850_p90',  name: '90th Pct', fullName: '850 MFC 90th Pct' }
+        ]
+      },
+      {
         group: 'PWAT (in)',
+        breakAfter: true,
         items: [
           { id: 'pw_mean', name: 'Mean', fullName: 'PWAT Mean (in)' },
           { id: 'pw_p90',  name: '90th Pct', fullName: 'PWAT 90th Pct (in)' }
+        ]
+      },
+
+      // ROW 2: Climatological Anomalies
+      {
+        group: '850 MFC Climo (ERA5)',
+        items: [
+          { id: 'mfc850_anom_mean', name: 'Mean Rank', fullName: '850 MFC Climo Rank (Mean)' },
+          { id: 'mfc850_anom_p90',  name: '90th Rank', fullName: '850 MFC Climo Rank (90th)' },
+          { id: 'mfc850_prob_p90',  name: 'Prob >90th', fullName: 'Prob 850 MFC > 90th Pct' },
+          { id: 'mfc850_prob_p99',  name: 'Prob >99th', fullName: 'Prob 850 MFC > 99th Pct' }
         ]
       },
       {
@@ -1424,30 +1451,8 @@ def build_frontend_html(dest_path):
           { id: 'pw_prob_p99',  name: 'Prob >99th', fullName: 'Prob PW > 99th Pct' }
         ]
       },
-      {
-        group: '850 MFC',
-        items: [
-          { id: 'mfc850_mean', name: 'Mean', fullName: '850 MFC Mean' },
-          { id: 'mfc850_p90',  name: '90th Pct', fullName: '850 MFC 90th Pct' }
-        ]
-      },
-      {
-        group: '850 MFC Climo (ERA5)',
-        items: [
-          { id: 'mfc850_anom_mean', name: 'Mean Rank', fullName: '850 MFC Climo Rank (Mean)' },
-          { id: 'mfc850_anom_p90',  name: '90th Rank', fullName: '850 MFC Climo Rank (90th)' },
-          { id: 'mfc850_prob_p90',  name: 'Prob >90th', fullName: 'Prob 850 MFC > 90th Pct' },
-          { id: 'mfc850_prob_p99',  name: 'Prob >99th', fullName: 'Prob 850 MFC > 99th Pct' }
-        ]
-      },
-      {
-        group: '850 CAPE FC',
-        breakAfter: true,
-        items: [
-          { id: 'cfc850_mean', name: 'Mean', fullName: '850 CAPE FC Mean' },
-          { id: 'cfc850_p90',  name: '90th Pct', fullName: '850 CAPE FC 90th Pct' }
-        ]
-      },
+
+      // ROW 3: Composites
       {
         group: 'Env Composite',
         isEnv: true,
@@ -1544,8 +1549,8 @@ def build_frontend_html(dest_path):
 
     function renderPeriodButtons(runObj) {
       const pBox = document.getElementById('periodButtons');
-      pBox.innerHTML = runObj.periods.map(p =>
-        `<button class="btn ${p.id === currentPeriod ? 'active' : ''}" data-period="${p.id}" onclick="setPeriod('${p.id}')">${p.name}</button>`
+      pBox.innerHTML = runObj.periods.map((p, idx) =>
+        `<button class="btn ${p.id === currentPeriod ? 'active' : ''}" data-period="${p.id}" title="Shortcut: ${idx + 1}" onclick="setPeriod('${p.id}')">${p.name}</button>`
       ).join('');
     }
 
@@ -1745,6 +1750,18 @@ def build_frontend_html(dest_path):
     }
 
     document.addEventListener('keydown', (e) => {
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+
+      if (e.key >= '1' && e.key <= '5') {
+        const pIdx = parseInt(e.key, 10) - 1;
+        const activeRun = manifest.runs.find(r => r.id === currentRunId);
+        if (activeRun && activeRun.periods[pIdx]) {
+          e.preventDefault();
+          setPeriod(activeRun.periods[pIdx].id);
+        }
+        return;
+      }
+
       if (e.key === 'ArrowUp') { e.preventDefault(); stepRun(-1); }
       if (e.key === 'ArrowDown') { e.preventDefault(); stepRun(1); }
       if (e.key === 'ArrowLeft') { e.preventDefault(); stepProduct(-1); }
