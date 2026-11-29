@@ -213,7 +213,7 @@
       </div>
     </div>
 
-    <!-- ROW 2: Categorized Parameter Pods -->
+    <!-- ROW 2+: Categorized Parameter Pods -->
     <div class="product-grid" id="productGrid"></div>
   </div>
 
@@ -290,9 +290,15 @@
         </div>
 
         <div class="help-section">
-          <h4>🌬️ 850 hPa Moisture Flux Convergence &amp; Transport</h4>
+          <h4>🌬️ 850 hPa Moisture Flux Convergence (Raw &amp; ERA5 1981–2025 Climatology)</h4>
           <div class="help-item">
-            <b>Mean &amp; 90th Pct:</b> Time-integrated positive 850 hPa Moisture Flux Convergence (g/kg) over 24 hours, overlaid with 24-hour vector-mean moisture transport (qV) arrows and magenta contours where ≥30% / ≥60% of members sustain strong convergent transport (|qV| ≥ 150 g/kg·m/s and MFC ≥ 0.5 g/kg/hr) for ≥9 hours—highlighting anchored LLJ noses favorable for training/backbuilding.
+            <b>850 MFC — Mean &amp; 90th Pct:</b> Time-integrated positive 850 hPa Moisture Flux Convergence (g/kg) over 24 hours, overlaid with 24-hour vector-mean moisture transport (qV) arrows and magenta contours where ≥30% / ≥60% of members sustain strong convergent transport (|qV| ≥ 150 g/kg·m/s and MFC ≥ 0.5 g/kg/hr) for ≥9 hours—highlighting anchored LLJ noses favorable for training/backbuilding.
+          </div>
+          <div class="help-item">
+            <b>850 MFC Climo — Mean Rank &amp; 90th Rank:</b> Exact historical percentile rank (75th–100th) of the 24-hr integrated 850 hPa MFC compared against 45 years (1981–2025) of 3-hourly ERA5 12Z–12Z IMFC within a 15-day moving calendar window—automatically normalizing regional, seasonal, and persistent terrain convergence biases.
+          </div>
+          <div class="help-item">
+            <b>850 MFC Climo — Prob &gt;90th &amp; Prob &gt;99th:</b> Percentage of ensemble members exceeding the local climatological 90th or 99th percentile 24-hr integrated 850 hPa MFC threshold.
           </div>
         </div>
 
@@ -380,7 +386,17 @@
         ]
       },
       {
+        group: '850 MFC Climo (ERA5)',
+        items: [
+          { id: 'mfc850_anom_mean', name: 'Mean Rank', fullName: '850 MFC Climo Rank (Mean)' },
+          { id: 'mfc850_anom_p90',  name: '90th Rank', fullName: '850 MFC Climo Rank (90th)' },
+          { id: 'mfc850_prob_p90',  name: 'Prob >90th', fullName: 'Prob 850 MFC > 90th Pct' },
+          { id: 'mfc850_prob_p99',  name: 'Prob >99th', fullName: 'Prob 850 MFC > 99th Pct' }
+        ]
+      },
+      {
         group: '850 CAPE FC',
+        breakAfter: true,
         items: [
           { id: 'cfc850_mean', name: 'Mean', fullName: '850 CAPE FC Mean' },
           { id: 'cfc850_p90',  name: '90th Pct', fullName: '850 CAPE FC 90th Pct' }
