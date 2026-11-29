@@ -35,6 +35,7 @@ RUNS_DIR.mkdir(parents=True, exist_ok=True)
 WORKDIR = Path("./temp_download")
 WORKDIR.mkdir(exist_ok=True)
 CLIMO_PATH = Path("data/era5_conus_pw_percentiles_1950_2025.nc")
+IMFC_CLIMO_PATH = Path("data/era5_conus_imfc850_percentiles_1981_2025.nc")
 
 MAX_RUNS_TO_KEEP = 10
 MAX_NEW_ENS_RUNS_PER_JOB = 2
@@ -77,6 +78,14 @@ def make_http_session():
 
 
 HTTP = make_http_session()
+
+
+def resolve_imfc_climo_path():
+    """Finds the 850 hPa IMFC ERA5 climatology NetCDF in data/."""
+    if IMFC_CLIMO_PATH.exists():
+        return IMFC_CLIMO_PATH
+    matches = sorted(Path("data").glob("era5_conus_imfc850_percentiles_*.nc"))
+    return matches[-1] if matches else None
 
 
 # ==========================================
@@ -483,15 +492,17 @@ def render_cfc850_plot(icfc_data, mean_cu, mean_cv, lats, lons, title, subtitle,
 # ==========================================
 # 5. CLIMATOLOGY PERCENTILE RANK HELPER
 # ==========================================
-def compute_pw_percentile_rank(pw_fcst_2d, pct_vals, thresh_3d):
-    rank = np.full_like(pw_fcst_2d, 50.0, dtype=np.float32)
+def compute_percentile_rank(fcst_2d, pct_vals, thresh_3d, min_val=0.0):
+    rank = np.full_like(fcst_2d, 50.0, dtype=np.float32)
     for i in range(len(pct_vals) - 1):
         low_v, high_v = thresh_3d[i], thresh_3d[i + 1]
         low_p, high_p = pct_vals[i], pct_vals[i + 1]
-        mask = (pw_fcst_2d >= low_v) & (pw_fcst_2d < high_v)
-        frac = (pw_fcst_2d[mask] - low_v[mask]) / np.maximum(high_v[mask] - low_v[mask], 1e-6)
+        mask = (fcst_2d >= low_v) & (fcst_2d < high_v) & (high_v > low_v)
+        frac = (fcst_2d[mask] - low_v[mask]) / np.maximum(high_v[mask] - low_v[mask], 1e-6)
         rank[mask] = low_p + frac * (high_p - low_p)
-    rank[pw_fcst_2d >= thresh_3d[-1]] = 100.0
+    rank[(fcst_2d >= thresh_3d[-1]) & (fcst_2d > min_val)] = 100.0
+    if min_val > 0.0:
+        rank[fcst_2d < min_val] = 50.0
     return rank
 
 
@@ -536,7 +547,7 @@ def _read_surface_vars_single_pass(sfc_file):
     return extracted["tp"], extracted["mucape"], extracted["tcwv"] / 25.4, lats_out, lons_out
 
 
-def process_ensemble_cycle(init_dt, climo_ds):
+def process_ensemble_cycle(init_dt, climo_ds, imfc_climo_ds=None):
     cycle_id = init_dt.strftime("%Y%m%d_%H")
     date_str = init_dt.strftime("%Y%m%d")
     cycle_hr = init_dt.hour
@@ -644,6 +655,8 @@ def process_ensemble_cycle(init_dt, climo_ds):
             print(f"  [0.25° ENS] Step F{step:03d} ({idx + 1}/{len(all_steps)}) processed in {time.time() - t_s:.1f}s")
 
     pct_vals = climo_ds["percentile"].values
+    imfc_pct_vals = imfc_climo_ds["percentile"].values if imfc_climo_ds is not None else None
+    imfc_years_lbl = str(imfc_climo_ds.attrs.get("years", "1981-2025")).replace("-", "–") if imfc_climo_ds is not None else "1981–2025"
     init_lbl = init_dt.strftime("%Y%m%d %H") + "z"
 
     for p in periods:
@@ -719,11 +732,11 @@ def process_ensemble_cycle(init_dt, climo_ds):
         climo_slice = climo_ds["pw_pct"].sel(dayofyear=p["midpoint_doy"]).sel(
             latitude=lats, longitude=lons, method="nearest"
         ).values
-        thresh_p90 = climo_slice[np.where(pct_vals == 90.0)[0][0]]
-        thresh_p99 = climo_slice[np.where(pct_vals == 99.0)[0][0]]
+        thresh_p90 = climo_slice[np.where(np.isclose(pct_vals, 90.0))[0][0]]
+        thresh_p99 = climo_slice[np.where(np.isclose(pct_vals, 99.0))[0][0]]
 
-        rank_mean = compute_pw_percentile_rank(pw_mean, pct_vals, climo_slice)
-        rank_p90 = compute_pw_percentile_rank(pw_p90, pct_vals, climo_slice)
+        rank_mean = compute_percentile_rank(pw_mean, pct_vals, climo_slice)
+        rank_p90 = compute_percentile_rank(pw_p90, pct_vals, climo_slice)
         render_plot(
             np.where(rank_mean >= 75.0, rank_mean, np.nan), lats, lons,
             f"ECMWF IFS {init_lbl}: Ensemble Mean PWAT Historical Percentile (1950–2025 ERA5)",
@@ -753,22 +766,63 @@ def process_ensemble_cycle(init_dt, climo_ds):
         )
 
         # 5. 850 hPa Moisture Transport Convergence & Mean qV (Mean & 90th Pct)
+        imfc_mean = st["imfc_24h"].mean(axis=0)
+        imfc_p90 = np.percentile(st["imfc_24h"], 90, axis=0)
         mean_qu = (st["sum_qu"] / 24.0).mean(axis=0)
         mean_qv = (st["sum_qv"] / 24.0).mean(axis=0)
         prob_persist = (st["persist_hrs"] >= 9.0).mean(axis=0) * 100.0
 
         render_mfc850_plot(
-            st["imfc_24h"].mean(axis=0), mean_qu, mean_qv, prob_persist, lats, lons,
+            imfc_mean, mean_qu, mean_qv, prob_persist, lats, lons,
             f"ECMWF IFS {init_lbl}: Ensemble Mean 24-hr Integrated 850 hPa MFC & Mean qV",
             sub_title, "24-hr Integrated 850 hPa Moisture Convergence (g/kg) & Vector-Mean qV",
             f"{p_id}_mfc850_mean.png", current_run_dir
         )
         render_mfc850_plot(
-            np.percentile(st["imfc_24h"], 90, axis=0), mean_qu, mean_qv, prob_persist, lats, lons,
+            imfc_p90, mean_qu, mean_qv, prob_persist, lats, lons,
             f"ECMWF IFS {init_lbl}: 90th Percentile 24-hr Integrated 850 hPa MFC & Mean qV",
             sub_title, "90th Percentile 24-hr Integrated 850 hPa MFC (g/kg) & Vector-Mean qV",
             f"{p_id}_mfc850_p90.png", current_run_dir
         )
+
+        # 5b. 850 hPa IMFC Anomaly vs ERA5 Climatology (Mean Rank, 90th Rank, Prob >90th, Prob >99th)
+        if imfc_climo_ds is not None:
+            imfc_climo_slice = imfc_climo_ds["imfc850_pct"].sel(dayofyear=p["midpoint_doy"]).sel(
+                latitude=lats, longitude=lons, method="nearest"
+            ).values
+            imfc_thresh_p90 = imfc_climo_slice[np.where(np.isclose(imfc_pct_vals, 90.0))[0][0]]
+            imfc_thresh_p99 = imfc_climo_slice[np.where(np.isclose(imfc_pct_vals, 99.0))[0][0]]
+
+            imfc_rank_mean = compute_percentile_rank(imfc_mean, imfc_pct_vals, imfc_climo_slice, min_val=1.0)
+            imfc_rank_p90 = compute_percentile_rank(imfc_p90, imfc_pct_vals, imfc_climo_slice, min_val=1.0)
+
+            render_plot(
+                np.where(imfc_rank_mean >= 75.0, imfc_rank_mean, np.nan), lats, lons,
+                f"ECMWF IFS {init_lbl}: Ensemble Mean 850 hPa IMFC Historical Percentile ({imfc_years_lbl} ERA5)",
+                sub_title, f"ERA5 {imfc_years_lbl} Climatological Percentile Rank (DOY {p['midpoint_doy']})",
+                f"{p_id}_mfc850_anom_mean.png", current_run_dir, plot_type="rank"
+            )
+            render_plot(
+                np.where(imfc_rank_p90 >= 75.0, imfc_rank_p90, np.nan), lats, lons,
+                f"ECMWF IFS {init_lbl}: 90th Percentile 850 hPa IMFC Historical Percentile ({imfc_years_lbl} ERA5)",
+                sub_title, f"ERA5 {imfc_years_lbl} Climatological Percentile Rank (DOY {p['midpoint_doy']})",
+                f"{p_id}_mfc850_anom_p90.png", current_run_dir, plot_type="rank"
+            )
+
+            prob_imfc90 = (st["imfc_24h"] >= np.maximum(imfc_thresh_p90[np.newaxis, :, :], 1.0)).mean(axis=0) * 100.0
+            prob_imfc99 = (st["imfc_24h"] >= np.maximum(imfc_thresh_p99[np.newaxis, :, :], 1.0)).mean(axis=0) * 100.0
+            render_plot(
+                np.where(prob_imfc90 >= 5.0, prob_imfc90, np.nan), lats, lons,
+                f"ECMWF IFS {init_lbl}: Probability of Exceeding 90th Climo Percentile 850 hPa IMFC",
+                sub_title, "Ensemble Probability of 24-hr 850 hPa IMFC > 90th Historical Percentile (%)",
+                f"{p_id}_mfc850_prob_p90.png", current_run_dir, plot_type="prob"
+            )
+            render_plot(
+                np.where(prob_imfc99 >= 5.0, prob_imfc99, np.nan), lats, lons,
+                f"ECMWF IFS {init_lbl}: Probability of Exceeding 99th Climo Percentile 850 hPa IMFC",
+                sub_title, "Ensemble Probability of 24-hr 850 hPa IMFC > 99th Historical Percentile (%)",
+                f"{p_id}_mfc850_prob_p99.png", current_run_dir, plot_type="prob"
+            )
 
         # 6. 850 hPa CAPE Flux Convergence & Mean CAPE*V (Mean & 90th Pct)
         mean_cu_cape = (st["sum_cu_cape"] / 24.0).mean(axis=0)
@@ -787,7 +841,7 @@ def process_ensemble_cycle(init_dt, climo_ds):
             f"{p_id}_cfc850_p90.png", current_run_dir
         )
 
-        # Shared normalized terms for composites
+        # Shared normalized terms for composites (unchanged)
         m_climo = np.clip(st["max_pw"] / np.maximum(thresh_p90[np.newaxis, :, :], 0.25), 0.0, 1.6)
         m_abs = np.clip(st["max_pw"] / 1.50, 0.4, 1.5)
         term_m = 0.5 * m_climo + 0.5 * m_abs
@@ -1205,7 +1259,7 @@ def build_frontend_html(dest_path):
       </div>
     </div>
 
-    <!-- ROW 2: Categorized Parameter Pods -->
+    <!-- ROW 2+: Categorized Parameter Pods -->
     <div class="product-grid" id="productGrid"></div>
   </div>
 
@@ -1282,9 +1336,15 @@ def build_frontend_html(dest_path):
         </div>
 
         <div class="help-section">
-          <h4>🌬️ 850 hPa Moisture Flux Convergence &amp; Transport</h4>
+          <h4>🌬️ 850 hPa Moisture Flux Convergence (Raw &amp; ERA5 1981–2025 Climatology)</h4>
           <div class="help-item">
-            <b>Mean &amp; 90th Pct:</b> Time-integrated positive 850 hPa Moisture Flux Convergence (g/kg) over 24 hours, overlaid with 24-hour vector-mean moisture transport (qV) arrows and magenta contours where ≥30% / ≥60% of members sustain strong convergent transport (|qV| ≥ 150 g/kg·m/s and MFC ≥ 0.5 g/kg/hr) for ≥9 hours—highlighting anchored LLJ noses favorable for training/backbuilding.
+            <b>850 MFC — Mean &amp; 90th Pct:</b> Time-integrated positive 850 hPa Moisture Flux Convergence (g/kg) over 24 hours, overlaid with 24-hour vector-mean moisture transport (qV) arrows and magenta contours where ≥30% / ≥60% of members sustain strong convergent transport (|qV| ≥ 150 g/kg·m/s and MFC ≥ 0.5 g/kg/hr) for ≥9 hours—highlighting anchored LLJ noses favorable for training/backbuilding.
+          </div>
+          <div class="help-item">
+            <b>850 MFC Climo — Mean Rank &amp; 90th Rank:</b> Exact historical percentile rank (75th–100th) of the 24-hr integrated 850 hPa MFC compared against 45 years (1981–2025) of 3-hourly ERA5 12Z–12Z IMFC within a 15-day moving calendar window—automatically normalizing regional, seasonal, and persistent terrain convergence biases.
+          </div>
+          <div class="help-item">
+            <b>850 MFC Climo — Prob &gt;90th &amp; Prob &gt;99th:</b> Percentage of ensemble members exceeding the local climatological 90th or 99th percentile 24-hr integrated 850 hPa MFC threshold.
           </div>
         </div>
 
@@ -1372,7 +1432,17 @@ def build_frontend_html(dest_path):
         ]
       },
       {
+        group: '850 MFC Climo (ERA5)',
+        items: [
+          { id: 'mfc850_anom_mean', name: 'Mean Rank', fullName: '850 MFC Climo Rank (Mean)' },
+          { id: 'mfc850_anom_p90',  name: '90th Rank', fullName: '850 MFC Climo Rank (90th)' },
+          { id: 'mfc850_prob_p90',  name: 'Prob >90th', fullName: 'Prob 850 MFC > 90th Pct' },
+          { id: 'mfc850_prob_p99',  name: 'Prob >99th', fullName: 'Prob 850 MFC > 99th Pct' }
+        ]
+      },
+      {
         group: '850 CAPE FC',
+        breakAfter: true,
         items: [
           { id: 'cfc850_mean', name: 'Mean', fullName: '850 CAPE FC Mean' },
           { id: 'cfc850_p90',  name: '90th Pct', fullName: '850 CAPE FC 90th Pct' }
@@ -1722,13 +1792,21 @@ def run_production():
 
     if pending_cycles:
         climo_ds = xr.open_dataset(CLIMO_PATH)
+        imfc_path = resolve_imfc_climo_path()
+        imfc_climo_ds = xr.open_dataset(imfc_path) if imfc_path else None
+        if imfc_climo_ds is not None:
+            print(f"Loaded 850 hPa IMFC climatology: {imfc_path}")
+        else:
+            print("Warning: 850 hPa IMFC climatology NetCDF not found in data/; skipping IMFC climo plots.")
         try:
             for cand_dt in pending_cycles[:MAX_NEW_ENS_RUNS_PER_JOB]:
-                process_ensemble_cycle(cand_dt, climo_ds)
+                process_ensemble_cycle(cand_dt, climo_ds, imfc_climo_ds=imfc_climo_ds)
         except Exception as e:
             print(f"Warning: cycle processing interrupted ({e}); will retry on next scheduled run.")
         finally:
             climo_ds.close()
+            if imfc_climo_ds is not None:
+                imfc_climo_ds.close()
     else:
         print("All recent available 0.25° ensemble cycles are already cached.")
 
