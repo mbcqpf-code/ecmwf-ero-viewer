@@ -70,6 +70,8 @@
     .btn-ml { background: #2d1640; border-color: #6b21a8; color: #f0abfc; }
     .btn-ml:hover:not(:disabled) { background: #4c1d95; color: #fff; }
     .btn-ml.active { background: #9333ea; border-color: #c084fc; color: #fff; }
+    .btn-cwa { background: #1e293b; color: #cbd5e1; border-color: #334155; }
+    .btn-cwa.active { background: #0284c7; border-color: #38bdf8; color: #fff; }
     .btn-help { background: #1e293b; color: #7dd3fc; border-color: #334155; }
     .btn-help:hover { background: #334155; color: #fff; }
 
@@ -149,7 +151,26 @@
       padding: 6px 10px; font-size: 11.5px; align-items: center; justify-content: space-between;
       flex-wrap: wrap; gap: 6px;
     }
-    .viewer-card img { width: 100%; height: auto; display: block; }
+    .img-stage {
+      position: relative;
+      width: 100%;
+      line-height: 0;
+    }
+    .img-stage img.base-map {
+      width: 100%;
+      height: auto;
+      display: block;
+    }
+    .img-stage img.cwa-overlay {
+      display: none;
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      pointer-events: none;
+      user-select: none;
+      z-index: 5;
+    }
     .img-fallback {
       display: none;
       padding: 80px 20px;
@@ -158,6 +179,7 @@
       background: #0b1120;
       font-size: 0.9rem;
       font-weight: 600;
+      line-height: 1.4;
     }
 
     /* Modal Help Styling */
@@ -203,6 +225,7 @@
       <span class="group-label">View:</span>
       <button class="btn active" id="btnSingle" onclick="setLayout('single')">Single</button>
       <button class="btn" id="btnSplit" onclick="setLayout('split')">Split</button>
+      <button class="btn btn-cwa" id="btnCwa" onclick="toggleCwaOverlay()" title="Overlay NWS County Warning Area borders &amp; WFO IDs (Shortcut: C)">🗺️ CWA Borders</button>
       <button class="btn btn-help" onclick="toggleHelpModal(true)" title="View explanation of products (Shortcut: ? or H)">ℹ️ Guide</button>
     </div>
   </div>
@@ -237,9 +260,11 @@
           <select id="pane1Prod" onchange="updatePane1()"></select>
         </div>
       </div>
-      <img id="imgPrimary" src="" alt="Primary IFS Graphic"
-           onload="this.style.display='block'; document.getElementById('errPrimary').style.display='none';"
-           onerror="this.style.display='none'; document.getElementById('errPrimary').style.display='block';">
+      <div class="img-stage">
+        <img id="imgPrimary" class="base-map" src="" alt="Primary IFS Graphic"
+             onload="onMapLoad('Primary')" onerror="onMapError('Primary')">
+        <img id="cwaPrimary" class="cwa-overlay" src="cwa_overlay.png" alt="" onerror="cwaOverlayMissing=true; syncCwaOverlays();">
+      </div>
       <div id="errPrimary" class="img-fallback">Graphic not available for this archived cycle (select a newer run).</div>
     </div>
 
@@ -252,9 +277,11 @@
           <select id="pane2Prod" onchange="updatePane2()"></select>
         </div>
       </div>
-      <img id="imgSecondary" src="" alt="Secondary IFS Graphic"
-           onload="this.style.display='block'; document.getElementById('errSecondary').style.display='none';"
-           onerror="this.style.display='none'; document.getElementById('errSecondary').style.display='block';">
+      <div class="img-stage">
+        <img id="imgSecondary" class="base-map" src="" alt="Secondary IFS Graphic"
+             onload="onMapLoad('Secondary')" onerror="onMapError('Secondary')">
+        <img id="cwaSecondary" class="cwa-overlay" src="cwa_overlay.png" alt="" onerror="cwaOverlayMissing=true; syncCwaOverlays();">
+      </div>
       <div id="errSecondary" class="img-fallback">Graphic not available for this archived cycle (select a newer run).</div>
     </div>
   </div>
@@ -353,7 +380,7 @@
   </div>
 
   <div class="footer">
-    Shortcuts: <kbd>1</kbd>–<kbd>5</kbd> Valid Period &nbsp;|&nbsp; <kbd>←</kbd> / <kbd>→</kbd> Step Product &nbsp;|&nbsp; <kbd>↑</kbd> / <kbd>↓</kbd> Trend Cycles (dprog/dt with Valid Time Lock) &nbsp;|&nbsp; <kbd>S</kbd> Split View &nbsp;|&nbsp; <kbd>?</kbd> Guide
+    Shortcuts: <kbd>1</kbd>–<kbd>5</kbd> Valid Period &nbsp;|&nbsp; <kbd>←</kbd> / <kbd>→</kbd> Step Product &nbsp;|&nbsp; <kbd>↑</kbd> / <kbd>↓</kbd> Trend Cycles (dprog/dt with Valid Time Lock) &nbsp;|&nbsp; <kbd>S</kbd> Split View &nbsp;|&nbsp; <kbd>C</kbd> CWA Borders &nbsp;|&nbsp; <kbd>?</kbd> Guide
   </div>
 
   <script>
@@ -363,6 +390,9 @@
     let currentPeriod = 'p1';
     let currentValidEnd = '';
     let layoutMode = 'single';
+    let showCwa = localStorage.getItem('ifs_ero_show_cwa') === '1';
+    let cwaOverlayMissing = false;
+    const mapLoaded = { Primary: false, Secondary: false };
     const preloadedImages = new Map();
 
     const PRODUCT_GROUPS = [
@@ -461,6 +491,37 @@
 
     const PRODUCTS = PRODUCT_GROUPS.flatMap(g => g.items);
 
+    function onMapLoad(slot) {
+      mapLoaded[slot] = true;
+      document.getElementById(`img${slot}`).style.display = 'block';
+      document.getElementById(`err${slot}`).style.display = 'none';
+      syncCwaOverlays();
+    }
+
+    function onMapError(slot) {
+      mapLoaded[slot] = false;
+      document.getElementById(`img${slot}`).style.display = 'none';
+      document.getElementById(`err${slot}`).style.display = 'block';
+      syncCwaOverlays();
+    }
+
+    function syncCwaOverlays() {
+      const btn = document.getElementById('btnCwa');
+      if (btn) btn.classList.toggle('active', showCwa && !cwaOverlayMissing);
+      ['Primary', 'Secondary'].forEach(slot => {
+        const el = document.getElementById(`cwa${slot}`);
+        if (el) {
+          el.style.display = (showCwa && !cwaOverlayMissing && mapLoaded[slot]) ? 'block' : 'none';
+        }
+      });
+    }
+
+    function toggleCwaOverlay() {
+      showCwa = !showCwa;
+      localStorage.setItem('ifs_ero_show_cwa', showCwa ? '1' : '0');
+      syncCwaOverlays();
+    }
+
     function renderProductPods() {
       const grid = document.getElementById('productGrid');
       grid.innerHTML = PRODUCT_GROUPS.map((grp, gIdx) => {
@@ -488,6 +549,7 @@
 
     async function init() {
       renderProductPods();
+      syncCwaOverlays();
       try {
         const res = await fetch('manifest.json?t=' + Date.now());
         manifest = await res.json();
@@ -750,6 +812,7 @@
       if (e.key === 'ArrowLeft') { e.preventDefault(); stepProduct(-1); }
       if (e.key === 'ArrowRight') { e.preventDefault(); stepProduct(1); }
       if (e.key === 's' || e.key === 'S') { setLayout(layoutMode === 'single' ? 'split' : 'single'); }
+      if (e.key === 'c' || e.key === 'C') { toggleCwaOverlay(); }
       if (e.key === '?' || e.key === 'h' || e.key === 'H') {
         const modal = document.getElementById('helpModal');
         toggleHelpModal(!modal.classList.contains('open'));

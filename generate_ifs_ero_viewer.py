@@ -11,6 +11,7 @@ from pathlib import Path
 import matplotlib
 matplotlib.use('Agg')
 import matplotlib.pyplot as plt
+import matplotlib.patheffects as path_effects
 from matplotlib.colors import ListedColormap, BoundaryNorm
 import cartopy.crs as ccrs
 import cartopy.feature as cfeature
@@ -23,6 +24,7 @@ from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
 import scipy.ndimage as ndimage
 from scipy.ndimage import maximum_filter, uniform_filter, gaussian_filter, distance_transform_edt
+from shapely.geometry import shape as shapely_shape
 from shapely.ops import unary_union
 import xarray as xr
 
@@ -54,6 +56,15 @@ TERRAIN_CANDIDATES = [
     ML_MODEL_DIR / "static_ecmwf_terrain_0p25.npz",
 ]
 
+# Official NOAA/NWS ArcGIS REST GeoJSON endpoint for County Warning Area boundaries
+CWA_GEOJSON_URL = (
+    "https://mapservices.weather.noaa.gov/static/rest/services/"
+    "nws_reference_maps/nws_reference_map/MapServer/1/query"
+    "?where=1%3D1&outFields=cwa,lon,lat&outSR=4326"
+    "&geometryPrecision=3&maxAllowableOffset=0.02&f=geojson"
+)
+CWA_OVERLAY_PATH = OUTPUT_DIR / "cwa_overlay.png"
+
 MAX_RUNS_TO_KEEP = 10
 MAX_NEW_ENS_RUNS_PER_JOB = 2
 STEP_WORKERS = 2       # Concurrent forecast steps (gentle burst concurrency avoids 503s)
@@ -77,8 +88,13 @@ CIRCULAR_FOOTPRINT_3D = ((x_g**2 + y_g**2) <= RADIUS_PTS**2).astype(np.uint8)[np
 y150, x150 = np.ogrid[-6:7, -6:7]
 FOOTPRINT_150KM_2D = ((x150**2 + y150**2) <= 36).astype(np.uint8)
 
+# Shared fixed canvas geometry so every product & the transparent CWA overlay align pixel-for-pixel
 PROJ = ccrs.LambertConformal(central_longitude=-97.5, central_latitude=38.5)
-ML_ERO_PROJ = ccrs.LambertConformal(central_longitude=-96.0, central_latitude=38.5, standard_parallels=(33.0, 45.0))
+MAP_EXTENT = [-120.0, -72.0, 22.0, 50.0]
+FIG_SIZE = (11.2, 8.6)
+FIG_DPI = 110
+SUBPLOT_MARGINS = dict(left=0.025, right=0.975, top=0.920, bottom=0.125)
+CBAR_RECT = [0.16, 0.066, 0.68, 0.025]
 
 _CONUS_GEO_CACHE = {}
 
@@ -97,7 +113,7 @@ def make_http_session():
     )
     adapter = HTTPAdapter(pool_connections=16, pool_maxsize=16, max_retries=retry)
     session.mount("https://", adapter)
-    session.headers.update({"User-Agent": "ECMWF-IFS-ERO-Viewer/2.0"})
+    session.headers.update({"User-Agent": "ECMWF-IFS-ERO-Viewer/2.1"})
     return session
 
 
@@ -192,11 +208,99 @@ def smooth_masked_grid(vals_1d, mask_2d, sigma):
 
 
 def unpack_with_coastal_bleed(vals_1d, mask_2d, max_dist_cells=2.2):
-    """Extends CONUS land probabilities ~2 cells across shorelines so 50m Cartopy masks clip cleanly."""
+    """Extends CONUS land probabilities ~2 cells across shorelines so Cartopy masks clip cleanly."""
     grid = np.zeros(mask_2d.shape, dtype=np.float32)
     grid[mask_2d] = vals_1d
     dist, (iy, ix) = distance_transform_edt(~mask_2d, return_indices=True)
     return np.where(dist <= max_dist_cells, grid[iy, ix], 0.0).astype(np.float32)
+
+
+def ensure_cwa_overlay():
+    """
+    Renders a single transparent NWS CWA border + WFO ID overlay PNG locked to the
+    exact same fixed canvas & projection as all forecast graphics. Cached on disk.
+    """
+    expected_size = (int(round(FIG_SIZE[0] * FIG_DPI)), int(round(FIG_SIZE[1] * FIG_DPI)))
+    if CWA_OVERLAY_PATH.exists() and CWA_OVERLAY_PATH.stat().st_size > 5000:
+        try:
+            with Image.open(CWA_OVERLAY_PATH) as im:
+                if im.size == expected_size:
+                    return True
+        except Exception:
+            pass
+
+    print("Generating transparent NWS CWA border overlay from NOAA MapServer...")
+    try:
+        r = HTTP.get(CWA_GEOJSON_URL, timeout=40)
+        r.raise_for_status()
+        gj = r.json()
+        features = gj.get("features", [])
+        if not features:
+            raise RuntimeError("Empty GeoJSON returned for NWS CWAs")
+
+        geoms = []
+        labels = []
+        for feat in features:
+            geom_json = feat.get("geometry")
+            if not geom_json:
+                continue
+            geom = shapely_shape(geom_json)
+            if geom.is_empty:
+                continue
+            minx, miny, maxx, maxy = geom.bounds
+            if maxx < -127.0 or minx > -64.0 or maxy < 22.0 or miny > 51.0:
+                continue
+            geoms.append(geom)
+
+            props = feat.get("properties") or {}
+            cwa_id = str(props.get("cwa") or props.get("CWA") or "").strip()
+            lon_c = props.get("lon") if props.get("lon") is not None else props.get("LON")
+            lat_c = props.get("lat") if props.get("lat") is not None else props.get("LAT")
+            if lon_c is None or lat_c is None:
+                rp = geom.representative_point()
+                lon_c, lat_c = rp.x, rp.y
+            else:
+                lon_c, lat_c = float(lon_c), float(lat_c)
+            if cwa_id and 24.3 <= lat_c <= 49.5 and -125.0 <= lon_c <= -66.5:
+                labels.append((cwa_id, lon_c, lat_c))
+
+        fig, ax = plt.subplots(figsize=FIG_SIZE, dpi=FIG_DPI, subplot_kw={"projection": PROJ})
+        fig.patch.set_alpha(0.0)
+        ax.patch.set_alpha(0.0)
+        ax.set_extent(MAP_EXTENT, crs=ccrs.PlateCarree())
+        for sp in ax.spines.values():
+            sp.set_visible(False)
+
+        # Subtle white halo + crisp dark-slate CWA border so lines read cleanly over both light and vivid shading
+        ax.add_geometries(
+            geoms, crs=ccrs.PlateCarree(),
+            facecolor="none", edgecolor="#ffffff", linewidth=1.6, alpha=0.60, zorder=2,
+        )
+        ax.add_geometries(
+            geoms, crs=ccrs.PlateCarree(),
+            facecolor="none", edgecolor="#0f172a", linewidth=0.80, alpha=0.88, zorder=3,
+        )
+
+        # Compact 3-letter WFO identifiers with crisp white halo
+        halo = [path_effects.withStroke(linewidth=1.8, foreground="white", alpha=0.88)]
+        for cwa_id, lon_c, lat_c in labels:
+            ax.text(
+                lon_c, lat_c, cwa_id, transform=ccrs.PlateCarree(),
+                fontsize=6.2, fontweight="bold", color="#0f172a", alpha=0.88,
+                ha="center", va="center", clip_on=True, path_effects=halo, zorder=4,
+            )
+
+        fig.subplots_adjust(**SUBPLOT_MARGINS)
+        fig.savefig(CWA_OVERLAY_PATH, transparent=True)
+        plt.close(fig)
+
+        with Image.open(CWA_OVERLAY_PATH) as im:
+            im.save(CWA_OVERLAY_PATH, optimize=True)
+        print(f"Saved transparent NWS CWA overlay: {CWA_OVERLAY_PATH} ({len(geoms)} CWAs, {expected_size[0]}x{expected_size[1]})")
+        return True
+    except Exception as e:
+        print(f"Warning: could not generate CWA overlay ({e}); overlay button will gracefully hide.")
+        return False
 
 
 # ==========================================
@@ -455,7 +559,8 @@ NORM_FFI = BoundaryNorm(FFI_BOUNDS, CMAP_FFI.N, extend="max")
 
 
 def save_quantized_png(fig, out_path):
-    fig.savefig(out_path, bbox_inches="tight")
+    """Saves on a fixed pixel canvas (no bbox_inches='tight') so all maps & overlays lock pixel-for-pixel."""
+    fig.savefig(out_path)
     plt.close(fig)
     with Image.open(out_path) as im:
         im_p = im.convert("RGB").convert("P", palette=Image.ADAPTIVE, colors=256)
@@ -463,15 +568,13 @@ def save_quantized_png(fig, out_path):
 
 
 def render_ml_ero_plot(prob_land_1d, conus_mask, non_us_geoms, lon_2d, lat_2d, title, subtitle, filename, out_dir):
-    """Renders the flagship 6-tier calibrated LightGBM v2 Excessive Rainfall Probability map."""
+    """Renders the 6-tier calibrated LightGBM v2 ERO map locked to the exact viewer projection & canvas."""
     peak_pct = float(prob_land_1d.max() * 100.0) if prob_land_1d.size else 0.0
     prob_2d = unpack_with_coastal_bleed(prob_land_1d * 100.0, conus_mask, max_dist_cells=2.2)
 
-    fig = plt.figure(figsize=(13.5, 8.6), dpi=115, facecolor="white")
-    ax = fig.add_axes([0.03, 0.14, 0.94, 0.75], projection=ML_ERO_PROJ)
-    ax.set_extent([-123.5, -67.5, 24.5, 49.5], crs=ccrs.PlateCarree())
-    ax.set_facecolor("#dce8f2")
-    ax.add_feature(cfeature.LAND.with_scale("50m"), facecolor="#f4f5f7", edgecolor="none", zorder=0)
+    fig, ax = plt.subplots(figsize=FIG_SIZE, dpi=FIG_DPI, subplot_kw={"projection": PROJ})
+    ax.set_extent(MAP_EXTENT, crs=ccrs.PlateCarree())
+    ax.add_feature(cfeature.LAND, facecolor="#f8f9fa", zorder=0)
 
     if peak_pct >= 5.0:
         ax.contourf(
@@ -484,55 +587,56 @@ def render_ml_ero_plot(prob_land_1d, conus_mask, non_us_geoms, lon_2d, lat_2d, t
         )
     else:
         ax.text(
-            0.5, 0.5, "NO ≥5% EXCESSIVE RAINFALL RISK DETECTED IN THIS WINDOW",
-            transform=ax.transAxes, fontsize=15, color="#64748b",
-            ha="center", va="center", fontweight="bold", alpha=0.75, zorder=7,
+            0.5, 0.5, "NO THREAT DETECTED IN THIS WINDOW", transform=ax.transAxes,
+            fontsize=18, color="gray", ha="center", va="center", fontweight="bold", alpha=0.6, zorder=7,
         )
 
-    # Crisp 50m ocean, lakes, and non-US countries above contourf (clips coastal bleed cleanly)
-    ax.add_feature(cfeature.OCEAN.with_scale("50m"), facecolor="#dce8f2", edgecolor="none", zorder=4)
-    ax.add_feature(cfeature.LAKES.with_scale("50m"), facecolor="#dce8f2", edgecolor="#8aa3b8", linewidth=0.5, zorder=4)
-    ax.add_geometries(non_us_geoms, crs=ccrs.PlateCarree(), facecolor="#e6e7ea", edgecolor="#999999", linewidth=0.5, zorder=4)
-    ax.add_feature(cfeature.STATES.with_scale("50m"), facecolor="none", edgecolor="#555555", linewidth=0.55, zorder=5)
-    ax.add_feature(cfeature.COASTLINE.with_scale("50m"), facecolor="none", edgecolor="#333333", linewidth=0.7, zorder=6)
-    ax.add_feature(cfeature.BORDERS.with_scale("50m"), facecolor="none", edgecolor="#333333", linewidth=0.8, zorder=6)
+    # Mask ocean, lakes, and non-US land above contourf (clips coastal bleed cleanly while matching other maps)
+    ax.add_feature(cfeature.OCEAN, facecolor="#eef2f5", zorder=4)
+    ax.add_feature(cfeature.LAKES, facecolor="#eef2f5", edgecolor="none", zorder=4)
+    ax.add_geometries(non_us_geoms, crs=ccrs.PlateCarree(), facecolor="#f8f9fa", edgecolor="none", zorder=4)
+    ax.add_feature(cfeature.STATES, linewidth=0.4, edgecolor="#666666", linestyle=":", zorder=5)
+    ax.add_feature(cfeature.COASTLINE, linewidth=1.0, edgecolor="#333333", zorder=6)
+    ax.add_feature(cfeature.BORDERS, linewidth=0.9, edgecolor="#333333", zorder=6)
 
-    fig.text(0.032, 0.948, title, fontsize=14.5, fontweight="bold", color="#111111")
-    fig.text(0.032, 0.914, f"{subtitle}  |  Peak CONUS Prob: {peak_pct:.1f}%", fontsize=10.2, color="#444444")
+    ax.set_title(f"{title} | Peak: {peak_pct:.1f}%\n{subtitle}", fontsize=11.0, fontweight="bold", loc="left", linespacing=1.3)
 
-    cax = fig.add_axes([0.12, 0.055, 0.76, 0.032])
+    cbar_ax = fig.add_axes(CBAR_RECT)
     sm = plt.cm.ScalarMappable(cmap=CMAP_ML_ERO, norm=NORM_ML_ERO)
     sm.set_array([])
-    cb = fig.colorbar(
-        sm, cax=cax, orientation="horizontal",
+    cbar = fig.colorbar(
+        sm, cax=cbar_ax, orientation="horizontal",
         ticks=ML_ERO_LEVELS, spacing="uniform", drawedges=True,
     )
-    cb.ax.set_xticklabels([f"{v}%" for v in ML_ERO_LEVELS], fontsize=9.8, fontweight="bold")
-    cb.outline.set_linewidth(0.9)
-    cb.dividers.set_color("#333333")
-    cb.dividers.set_linewidth(0.7)
+    cbar.ax.set_xticklabels([f"{v}%" for v in ML_ERO_LEVELS], fontsize=9.5)
+    cbar.outline.set_linewidth(0.9)
+    cbar.dividers.set_color("#333333")
+    cbar.dividers.set_linewidth(0.7)
+    cbar.set_label("Calibrated 40-km Excessive Rainfall Probability (%)", fontsize=10.5, fontweight="bold")
+
     for x_pos, lbl in [
-        (0.5 / 6, "MRGL (5–15%)"),
-        (2.0 / 6, "SLGT (15–40%)"),
-        (4.0 / 6, "MDT (40–70%)"),
-        (5.5 / 6, "HIGH (≥70%)"),
+        (0.5 / 6, "MRGL"),
+        (2.0 / 6, "SLGT"),
+        (4.0 / 6, "MDT"),
+        (5.5 / 6, "HIGH"),
     ]:
-        cb.ax.text(
-            x_pos, 1.32, lbl, transform=cb.ax.transAxes,
-            ha="center", va="bottom", fontsize=9.0, fontweight="bold", color="#222222",
+        cbar.ax.text(
+            x_pos, 1.18, lbl, transform=cbar.ax.transAxes,
+            ha="center", va="bottom", fontsize=8.5, fontweight="bold", color="#222222",
         )
 
+    fig.subplots_adjust(**SUBPLOT_MARGINS)
     save_quantized_png(fig, out_dir / filename)
 
 
 def render_plot(data, lats, lons, title, subtitle, cbar_label, filename, out_dir, plot_type="prob", placeholder_msg=None):
-    fig, ax = plt.subplots(figsize=(13, 8.5), dpi=110, subplot_kw={"projection": PROJ})
+    fig, ax = plt.subplots(figsize=FIG_SIZE, dpi=FIG_DPI, subplot_kw={"projection": PROJ})
     ax.add_feature(cfeature.LAND, facecolor="#f8f9fa")
     ax.add_feature(cfeature.OCEAN, facecolor="#eef2f5")
     ax.add_feature(cfeature.COASTLINE, linewidth=1.0, edgecolor="#333333")
     ax.add_feature(cfeature.BORDERS, linewidth=0.9, edgecolor="#333333")
     ax.add_feature(cfeature.STATES, linewidth=0.4, edgecolor="#666666", linestyle=":")
-    ax.set_extent([-120, -72, 22, 50], crs=ccrs.PlateCarree())
+    ax.set_extent(MAP_EXTENT, crs=ccrs.PlateCarree())
 
     if plot_type == "qpf":
         cmap, norm, bounds, extend = CMAP_QPF, NORM_QPF, QPF_BOUNDS, "max"
@@ -564,27 +668,27 @@ def render_plot(data, lats, lons, title, subtitle, cbar_label, filename, out_dir
         ax.text(0.5, 0.5, "NO THREAT DETECTED IN THIS WINDOW", transform=ax.transAxes,
                 fontsize=18, color="gray", ha="center", va="center", fontweight="bold", alpha=0.6)
 
-    ax.set_title(f"{title}\n{subtitle}", fontsize=12, fontweight="bold", loc="left", linespacing=1.3)
+    ax.set_title(f"{title}\n{subtitle}", fontsize=11.0, fontweight="bold", loc="left", linespacing=1.3)
 
-    cbar_ax = fig.add_axes([0.18, 0.06, 0.64, 0.025])
+    cbar_ax = fig.add_axes(CBAR_RECT)
     sm = plt.cm.ScalarMappable(cmap=cmap, norm=norm)
     cbar = fig.colorbar(sm, cax=cbar_ax, orientation="horizontal", extend=extend)
     cbar.set_ticks(bounds)
     cbar.ax.set_xticklabels(tick_labels, fontsize=9.5)
-    cbar.set_label(cbar_label, fontsize=11, fontweight="bold")
+    cbar.set_label(cbar_label, fontsize=10.5, fontweight="bold")
 
-    plt.subplots_adjust(bottom=0.12)
+    fig.subplots_adjust(**SUBPLOT_MARGINS)
     save_quantized_png(fig, out_dir / filename)
 
 
 def render_mfc850_plot(imfc_data, mean_qu, mean_qv, prob_persist, lats, lons, title, subtitle, cbar_label, filename, out_dir):
-    fig, ax = plt.subplots(figsize=(13, 8.5), dpi=110, subplot_kw={"projection": PROJ})
+    fig, ax = plt.subplots(figsize=FIG_SIZE, dpi=FIG_DPI, subplot_kw={"projection": PROJ})
     ax.add_feature(cfeature.LAND, facecolor="#f8f9fa")
     ax.add_feature(cfeature.OCEAN, facecolor="#eef2f5")
     ax.add_feature(cfeature.COASTLINE, linewidth=1.0, edgecolor="#333333")
     ax.add_feature(cfeature.BORDERS, linewidth=0.9, edgecolor="#333333")
     ax.add_feature(cfeature.STATES, linewidth=0.4, edgecolor="#666666", linestyle=":")
-    ax.set_extent([-120, -72, 22, 50], crs=ccrs.PlateCarree())
+    ax.set_extent(MAP_EXTENT, crs=ccrs.PlateCarree())
 
     disp_imfc = np.where(imfc_data >= 2.0, imfc_data, np.nan)
     if np.any(~np.isnan(disp_imfc)):
@@ -605,8 +709,8 @@ def render_mfc850_plot(imfc_data, mean_qu, mean_qv, prob_persist, lats, lons, ti
         transform=ccrs.PlateCarree(), zorder=5
     )
     ax.quiverkey(
-        quiv, X=0.89, Y=1.02, U=150, label="150 g/kg·m/s", labelpos="E",
-        coordinates="axes", fontproperties={"size": 9, "weight": "bold"}
+        quiv, X=0.87, Y=1.018, U=150, label="150 g/kg·m/s", labelpos="E",
+        coordinates="axes", fontproperties={"size": 8.5, "weight": "bold"}
     )
 
     if prob_persist.max() >= 30.0:
@@ -617,27 +721,27 @@ def render_mfc850_plot(imfc_data, mean_qu, mean_qv, prob_persist, lats, lons, ti
         )
         ax.clabel(cs, fmt="%d%% ≥9h", inline=True, fontsize=8)
 
-    ax.set_title(f"{title}\n{subtitle}", fontsize=12, fontweight="bold", loc="left", linespacing=1.3)
+    ax.set_title(f"{title}\n{subtitle}", fontsize=11.0, fontweight="bold", loc="left", linespacing=1.3)
 
-    cbar_ax = fig.add_axes([0.18, 0.06, 0.64, 0.025])
+    cbar_ax = fig.add_axes(CBAR_RECT)
     sm = plt.cm.ScalarMappable(cmap=CMAP_IMFC, norm=NORM_IMFC)
     cbar = fig.colorbar(sm, cax=cbar_ax, orientation="horizontal", extend="max")
     cbar.set_ticks(IMFC_BOUNDS)
     cbar.ax.set_xticklabels([f"{b}" for b in IMFC_BOUNDS], fontsize=9.5)
-    cbar.set_label(cbar_label, fontsize=11, fontweight="bold")
+    cbar.set_label(cbar_label, fontsize=10.5, fontweight="bold")
 
-    plt.subplots_adjust(bottom=0.12)
+    fig.subplots_adjust(**SUBPLOT_MARGINS)
     save_quantized_png(fig, out_dir / filename)
 
 
 def render_cfc850_plot(icfc_data, mean_cu, mean_cv, lats, lons, title, subtitle, cbar_label, filename, out_dir):
-    fig, ax = plt.subplots(figsize=(13, 8.5), dpi=110, subplot_kw={"projection": PROJ})
+    fig, ax = plt.subplots(figsize=FIG_SIZE, dpi=FIG_DPI, subplot_kw={"projection": PROJ})
     ax.add_feature(cfeature.LAND, facecolor="#f8f9fa")
     ax.add_feature(cfeature.OCEAN, facecolor="#eef2f5")
     ax.add_feature(cfeature.COASTLINE, linewidth=1.0, edgecolor="#333333")
     ax.add_feature(cfeature.BORDERS, linewidth=0.9, edgecolor="#333333")
     ax.add_feature(cfeature.STATES, linewidth=0.4, edgecolor="#666666", linestyle=":")
-    ax.set_extent([-120, -72, 22, 50], crs=ccrs.PlateCarree())
+    ax.set_extent(MAP_EXTENT, crs=ccrs.PlateCarree())
 
     disp_icfc = np.where(icfc_data >= 0.5, icfc_data, np.nan)
     if np.any(~np.isnan(disp_icfc)):
@@ -658,20 +762,20 @@ def render_cfc850_plot(icfc_data, mean_cu, mean_cv, lats, lons, title, subtitle,
         transform=ccrs.PlateCarree(), zorder=5
     )
     ax.quiverkey(
-        quiv, X=0.89, Y=1.02, U=20, label="20 kJ/kg·m/s", labelpos="E",
-        coordinates="axes", fontproperties={"size": 9, "weight": "bold"}
+        quiv, X=0.87, Y=1.018, U=20, label="20 kJ/kg·m/s", labelpos="E",
+        coordinates="axes", fontproperties={"size": 8.5, "weight": "bold"}
     )
 
-    ax.set_title(f"{title}\n{subtitle}", fontsize=12, fontweight="bold", loc="left", linespacing=1.3)
+    ax.set_title(f"{title}\n{subtitle}", fontsize=11.0, fontweight="bold", loc="left", linespacing=1.3)
 
-    cbar_ax = fig.add_axes([0.18, 0.06, 0.64, 0.025])
+    cbar_ax = fig.add_axes(CBAR_RECT)
     sm = plt.cm.ScalarMappable(cmap=CMAP_ICFC, norm=NORM_ICFC)
     cbar = fig.colorbar(sm, cax=cbar_ax, orientation="horizontal", extend="max")
     cbar.set_ticks(ICFC_BOUNDS)
     cbar.ax.set_xticklabels([f"{b:g}" for b in ICFC_BOUNDS], fontsize=9.5)
-    cbar.set_label(cbar_label, fontsize=11, fontweight="bold")
+    cbar.set_label(cbar_label, fontsize=10.5, fontweight="bold")
 
-    plt.subplots_adjust(bottom=0.12)
+    fig.subplots_adjust(**SUBPLOT_MARGINS)
     save_quantized_png(fig, out_dir / filename)
 
 
@@ -1060,13 +1164,13 @@ def process_ensemble_cycle(init_dt, climo_ds, imfc_climo_ds=None, ml_bundle=None
             f"{p_id}_cfc850_p90.png", current_run_dir
         )
 
-        # Shared normalized terms for composites (keeping fixed 20 g/kg IMFC baseline for now)
+        # Shared normalized terms for composites
         m_climo = np.clip(st["max_pw"] / np.maximum(thresh_p90[np.newaxis, :, :], 0.25), 0.0, 1.6)
         m_abs = np.clip(st["max_pw"] / 1.50, 0.4, 1.5)
         term_m = 0.5 * m_climo + 0.5 * m_abs
         term_t_mfc = np.clip(st["imfc_24h"] / 20.0, 0.0, 2.0) * (1.0 + 0.25 * np.clip(st["persist_hrs"] / 9.0, 0.0, 1.5))
 
-        # 7. Pure Environmental Composite (FFEI: Convective-Weighted PW + PW Climo + 850 MFC + 850 CAPE FC — NO QPF)
+        # 7. Pure Environmental Composite (FFEI: NO QPF)
         term_t_cfc = np.clip(0.15 + 0.85 * np.sqrt(np.maximum(st["icfc_24h"], 0.0) / 3.0), 0.15, 2.20)
         ffei_members = (term_m ** 0.60) * (term_t_mfc ** 0.65) * (term_t_cfc ** 1.15)
 
@@ -1232,14 +1336,10 @@ def process_ensemble_cycle(init_dt, climo_ds, imfc_climo_ds=None, ml_bundle=None
             sigma = float(ml_bundle["smooth_sigma_by_lead"].get(str(p["day_num"]), 0.0))
             ml_prob = smooth_masked_grid(raw_prob, conus_mask, sigma)
 
-            ml_sub = (
-                f"Init: {init_dt.strftime('%Y-%m-%d %H')}Z  |  {valid_str}  |  "
-                f"LightGBM {ml_bundle['version']} (5-Fold 50-Mem IFS)"
-            )
             render_ml_ero_plot(
                 ml_prob, conus_mask, non_us_geoms, lon_2d, lat_2d,
-                f"ECMWF IFS Ensemble ML Excessive Rainfall Probability — Day {p['day_num']} ({p['name']})",
-                ml_sub, f"{p_id}_ml_ero.png", current_run_dir,
+                f"ECMWF IFS {init_lbl}: ML Excessive Rainfall Probability (LightGBM {ml_bundle['version']})",
+                sub_title, f"{p_id}_ml_ero.png", current_run_dir,
             )
 
     del period_state
@@ -1323,6 +1423,8 @@ def process_deterministic_9km_cycle(init_dt):
 # 7. MANIFEST & FRONTEND HTML BUILDER
 # ==========================================
 def update_manifest_and_html():
+    ensure_cwa_overlay()
+
     all_runs = sorted([
         d for d in os.listdir(RUNS_DIR)
         if (RUNS_DIR / d).is_dir() and read_cycle_status(d).get("ens_complete")
@@ -1442,6 +1544,8 @@ def build_frontend_html(dest_path):
     .btn-ml { background: #2d1640; border-color: #6b21a8; color: #f0abfc; }
     .btn-ml:hover:not(:disabled) { background: #4c1d95; color: #fff; }
     .btn-ml.active { background: #9333ea; border-color: #c084fc; color: #fff; }
+    .btn-cwa { background: #1e293b; color: #cbd5e1; border-color: #334155; }
+    .btn-cwa.active { background: #0284c7; border-color: #38bdf8; color: #fff; }
     .btn-help { background: #1e293b; color: #7dd3fc; border-color: #334155; }
     .btn-help:hover { background: #334155; color: #fff; }
 
@@ -1521,7 +1625,26 @@ def build_frontend_html(dest_path):
       padding: 6px 10px; font-size: 11.5px; align-items: center; justify-content: space-between;
       flex-wrap: wrap; gap: 6px;
     }
-    .viewer-card img { width: 100%; height: auto; display: block; }
+    .img-stage {
+      position: relative;
+      width: 100%;
+      line-height: 0;
+    }
+    .img-stage img.base-map {
+      width: 100%;
+      height: auto;
+      display: block;
+    }
+    .img-stage img.cwa-overlay {
+      display: none;
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      pointer-events: none;
+      user-select: none;
+      z-index: 5;
+    }
     .img-fallback {
       display: none;
       padding: 80px 20px;
@@ -1530,6 +1653,7 @@ def build_frontend_html(dest_path):
       background: #0b1120;
       font-size: 0.9rem;
       font-weight: 600;
+      line-height: 1.4;
     }
 
     /* Modal Help Styling */
@@ -1575,6 +1699,7 @@ def build_frontend_html(dest_path):
       <span class="group-label">View:</span>
       <button class="btn active" id="btnSingle" onclick="setLayout('single')">Single</button>
       <button class="btn" id="btnSplit" onclick="setLayout('split')">Split</button>
+      <button class="btn btn-cwa" id="btnCwa" onclick="toggleCwaOverlay()" title="Overlay NWS County Warning Area borders &amp; WFO IDs (Shortcut: C)">🗺️ CWA Borders</button>
       <button class="btn btn-help" onclick="toggleHelpModal(true)" title="View explanation of products (Shortcut: ? or H)">ℹ️ Guide</button>
     </div>
   </div>
@@ -1609,9 +1734,11 @@ def build_frontend_html(dest_path):
           <select id="pane1Prod" onchange="updatePane1()"></select>
         </div>
       </div>
-      <img id="imgPrimary" src="" alt="Primary IFS Graphic"
-           onload="this.style.display='block'; document.getElementById('errPrimary').style.display='none';"
-           onerror="this.style.display='none'; document.getElementById('errPrimary').style.display='block';">
+      <div class="img-stage">
+        <img id="imgPrimary" class="base-map" src="" alt="Primary IFS Graphic"
+             onload="onMapLoad('Primary')" onerror="onMapError('Primary')">
+        <img id="cwaPrimary" class="cwa-overlay" src="cwa_overlay.png" alt="" onerror="cwaOverlayMissing=true; syncCwaOverlays();">
+      </div>
       <div id="errPrimary" class="img-fallback">Graphic not available for this archived cycle (select a newer run).</div>
     </div>
 
@@ -1624,9 +1751,11 @@ def build_frontend_html(dest_path):
           <select id="pane2Prod" onchange="updatePane2()"></select>
         </div>
       </div>
-      <img id="imgSecondary" src="" alt="Secondary IFS Graphic"
-           onload="this.style.display='block'; document.getElementById('errSecondary').style.display='none';"
-           onerror="this.style.display='none'; document.getElementById('errSecondary').style.display='block';">
+      <div class="img-stage">
+        <img id="imgSecondary" class="base-map" src="" alt="Secondary IFS Graphic"
+             onload="onMapLoad('Secondary')" onerror="onMapError('Secondary')">
+        <img id="cwaSecondary" class="cwa-overlay" src="cwa_overlay.png" alt="" onerror="cwaOverlayMissing=true; syncCwaOverlays();">
+      </div>
       <div id="errSecondary" class="img-fallback">Graphic not available for this archived cycle (select a newer run).</div>
     </div>
   </div>
@@ -1725,7 +1854,7 @@ def build_frontend_html(dest_path):
   </div>
 
   <div class="footer">
-    Shortcuts: <kbd>1</kbd>–<kbd>5</kbd> Valid Period &nbsp;|&nbsp; <kbd>←</kbd> / <kbd>→</kbd> Step Product &nbsp;|&nbsp; <kbd>↑</kbd> / <kbd>↓</kbd> Trend Cycles (dprog/dt with Valid Time Lock) &nbsp;|&nbsp; <kbd>S</kbd> Split View &nbsp;|&nbsp; <kbd>?</kbd> Guide
+    Shortcuts: <kbd>1</kbd>–<kbd>5</kbd> Valid Period &nbsp;|&nbsp; <kbd>←</kbd> / <kbd>→</kbd> Step Product &nbsp;|&nbsp; <kbd>↑</kbd> / <kbd>↓</kbd> Trend Cycles (dprog/dt with Valid Time Lock) &nbsp;|&nbsp; <kbd>S</kbd> Split View &nbsp;|&nbsp; <kbd>C</kbd> CWA Borders &nbsp;|&nbsp; <kbd>?</kbd> Guide
   </div>
 
   <script>
@@ -1735,6 +1864,9 @@ def build_frontend_html(dest_path):
     let currentPeriod = 'p1';
     let currentValidEnd = '';
     let layoutMode = 'single';
+    let showCwa = localStorage.getItem('ifs_ero_show_cwa') === '1';
+    let cwaOverlayMissing = false;
+    const mapLoaded = { Primary: false, Secondary: false };
     const preloadedImages = new Map();
 
     const PRODUCT_GROUPS = [
@@ -1833,6 +1965,37 @@ def build_frontend_html(dest_path):
 
     const PRODUCTS = PRODUCT_GROUPS.flatMap(g => g.items);
 
+    function onMapLoad(slot) {
+      mapLoaded[slot] = true;
+      document.getElementById(`img${slot}`).style.display = 'block';
+      document.getElementById(`err${slot}`).style.display = 'none';
+      syncCwaOverlays();
+    }
+
+    function onMapError(slot) {
+      mapLoaded[slot] = false;
+      document.getElementById(`img${slot}`).style.display = 'none';
+      document.getElementById(`err${slot}`).style.display = 'block';
+      syncCwaOverlays();
+    }
+
+    function syncCwaOverlays() {
+      const btn = document.getElementById('btnCwa');
+      if (btn) btn.classList.toggle('active', showCwa && !cwaOverlayMissing);
+      ['Primary', 'Secondary'].forEach(slot => {
+        const el = document.getElementById(`cwa${slot}`);
+        if (el) {
+          el.style.display = (showCwa && !cwaOverlayMissing && mapLoaded[slot]) ? 'block' : 'none';
+        }
+      });
+    }
+
+    function toggleCwaOverlay() {
+      showCwa = !showCwa;
+      localStorage.setItem('ifs_ero_show_cwa', showCwa ? '1' : '0');
+      syncCwaOverlays();
+    }
+
     function renderProductPods() {
       const grid = document.getElementById('productGrid');
       grid.innerHTML = PRODUCT_GROUPS.map((grp, gIdx) => {
@@ -1860,6 +2023,7 @@ def build_frontend_html(dest_path):
 
     async function init() {
       renderProductPods();
+      syncCwaOverlays();
       try {
         const res = await fetch('manifest.json?t=' + Date.now());
         manifest = await res.json();
@@ -2122,6 +2286,7 @@ def build_frontend_html(dest_path):
       if (e.key === 'ArrowLeft') { e.preventDefault(); stepProduct(-1); }
       if (e.key === 'ArrowRight') { e.preventDefault(); stepProduct(1); }
       if (e.key === 's' || e.key === 'S') { setLayout(layoutMode === 'single' ? 'split' : 'single'); }
+      if (e.key === 'c' || e.key === 'C') { toggleCwaOverlay(); }
       if (e.key === '?' || e.key === 'h' || e.key === 'H') {
         const modal = document.getElementById('helpModal');
         toggleHelpModal(!modal.classList.contains('open'));
