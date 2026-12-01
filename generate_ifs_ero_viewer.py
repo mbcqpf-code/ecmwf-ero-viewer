@@ -463,15 +463,13 @@ def save_quantized_png(fig, out_path):
 
 
 def render_ml_ero_plot(prob_land_1d, conus_mask, non_us_geoms, lon_2d, lat_2d, title, subtitle, filename, out_dir):
-    """Renders the flagship 6-tier calibrated LightGBM v2 Excessive Rainfall Probability map."""
+    """Renders the 6-tier calibrated LightGBM v2 ERO map locked to the exact viewer projection & layout."""
     peak_pct = float(prob_land_1d.max() * 100.0) if prob_land_1d.size else 0.0
     prob_2d = unpack_with_coastal_bleed(prob_land_1d * 100.0, conus_mask, max_dist_cells=2.2)
 
-    fig = plt.figure(figsize=(13.5, 8.6), dpi=115, facecolor="white")
-    ax = fig.add_axes([0.03, 0.14, 0.94, 0.75], projection=ML_ERO_PROJ)
-    ax.set_extent([-123.5, -67.5, 24.5, 49.5], crs=ccrs.PlateCarree())
-    ax.set_facecolor("#dce8f2")
-    ax.add_feature(cfeature.LAND.with_scale("50m"), facecolor="#f4f5f7", edgecolor="none", zorder=0)
+    fig, ax = plt.subplots(figsize=(13, 8.5), dpi=110, subplot_kw={"projection": PROJ})
+    ax.set_extent([-120, -72, 22, 50], crs=ccrs.PlateCarree())
+    ax.add_feature(cfeature.LAND, facecolor="#f8f9fa", zorder=0)
 
     if peak_pct >= 5.0:
         ax.contourf(
@@ -484,44 +482,45 @@ def render_ml_ero_plot(prob_land_1d, conus_mask, non_us_geoms, lon_2d, lat_2d, t
         )
     else:
         ax.text(
-            0.5, 0.5, "NO ≥5% EXCESSIVE RAINFALL RISK DETECTED IN THIS WINDOW",
-            transform=ax.transAxes, fontsize=15, color="#64748b",
-            ha="center", va="center", fontweight="bold", alpha=0.75, zorder=7,
+            0.5, 0.5, "NO THREAT DETECTED IN THIS WINDOW", transform=ax.transAxes,
+            fontsize=18, color="gray", ha="center", va="center", fontweight="bold", alpha=0.6, zorder=7,
         )
 
-    # Crisp 50m ocean, lakes, and non-US countries above contourf (clips coastal bleed cleanly)
-    ax.add_feature(cfeature.OCEAN.with_scale("50m"), facecolor="#dce8f2", edgecolor="none", zorder=4)
-    ax.add_feature(cfeature.LAKES.with_scale("50m"), facecolor="#dce8f2", edgecolor="#8aa3b8", linewidth=0.5, zorder=4)
-    ax.add_geometries(non_us_geoms, crs=ccrs.PlateCarree(), facecolor="#e6e7ea", edgecolor="#999999", linewidth=0.5, zorder=4)
-    ax.add_feature(cfeature.STATES.with_scale("50m"), facecolor="none", edgecolor="#555555", linewidth=0.55, zorder=5)
-    ax.add_feature(cfeature.COASTLINE.with_scale("50m"), facecolor="none", edgecolor="#333333", linewidth=0.7, zorder=6)
-    ax.add_feature(cfeature.BORDERS.with_scale("50m"), facecolor="none", edgecolor="#333333", linewidth=0.8, zorder=6)
+    # Mask ocean, lakes, and non-US land above contourf (clips coastal bleed cleanly while matching other maps)
+    ax.add_feature(cfeature.OCEAN, facecolor="#eef2f5", zorder=4)
+    ax.add_feature(cfeature.LAKES, facecolor="#eef2f5", edgecolor="none", zorder=4)
+    ax.add_geometries(non_us_geoms, crs=ccrs.PlateCarree(), facecolor="#f8f9fa", edgecolor="none", zorder=4)
+    ax.add_feature(cfeature.STATES, linewidth=0.4, edgecolor="#666666", linestyle=":", zorder=5)
+    ax.add_feature(cfeature.COASTLINE, linewidth=1.0, edgecolor="#333333", zorder=6)
+    ax.add_feature(cfeature.BORDERS, linewidth=0.9, edgecolor="#333333", zorder=6)
 
-    fig.text(0.032, 0.948, title, fontsize=14.5, fontweight="bold", color="#111111")
-    fig.text(0.032, 0.914, f"{subtitle}  |  Peak CONUS Prob: {peak_pct:.1f}%", fontsize=10.2, color="#444444")
+    ax.set_title(f"{title} | Peak: {peak_pct:.1f}%\n{subtitle}", fontsize=12, fontweight="bold", loc="left", linespacing=1.3)
 
-    cax = fig.add_axes([0.12, 0.055, 0.76, 0.032])
+    cbar_ax = fig.add_axes([0.18, 0.06, 0.64, 0.025])
     sm = plt.cm.ScalarMappable(cmap=CMAP_ML_ERO, norm=NORM_ML_ERO)
     sm.set_array([])
-    cb = fig.colorbar(
-        sm, cax=cax, orientation="horizontal",
+    cbar = fig.colorbar(
+        sm, cax=cbar_ax, orientation="horizontal",
         ticks=ML_ERO_LEVELS, spacing="uniform", drawedges=True,
     )
-    cb.ax.set_xticklabels([f"{v}%" for v in ML_ERO_LEVELS], fontsize=9.8, fontweight="bold")
-    cb.outline.set_linewidth(0.9)
-    cb.dividers.set_color("#333333")
-    cb.dividers.set_linewidth(0.7)
+    cbar.ax.set_xticklabels([f"{v}%" for v in ML_ERO_LEVELS], fontsize=9.5)
+    cbar.outline.set_linewidth(0.9)
+    cbar.dividers.set_color("#333333")
+    cbar.dividers.set_linewidth(0.7)
+    cbar.set_label("Calibrated 40-km Excessive Rainfall Probability (%)", fontsize=11, fontweight="bold")
+
     for x_pos, lbl in [
-        (0.5 / 6, "MRGL (5–15%)"),
-        (2.0 / 6, "SLGT (15–40%)"),
-        (4.0 / 6, "MDT (40–70%)"),
-        (5.5 / 6, "HIGH (≥70%)"),
+        (0.5 / 6, "MRGL"),
+        (2.0 / 6, "SLGT"),
+        (4.0 / 6, "MDT"),
+        (5.5 / 6, "HIGH"),
     ]:
-        cb.ax.text(
-            x_pos, 1.32, lbl, transform=cb.ax.transAxes,
-            ha="center", va="bottom", fontsize=9.0, fontweight="bold", color="#222222",
+        cbar.ax.text(
+            x_pos, 1.18, lbl, transform=cbar.ax.transAxes,
+            ha="center", va="bottom", fontsize=8.5, fontweight="bold", color="#222222",
         )
 
+    plt.subplots_adjust(bottom=0.12)
     save_quantized_png(fig, out_dir / filename)
 
 
@@ -1238,8 +1237,8 @@ def process_ensemble_cycle(init_dt, climo_ds, imfc_climo_ds=None, ml_bundle=None
             )
             render_ml_ero_plot(
                 ml_prob, conus_mask, non_us_geoms, lon_2d, lat_2d,
-                f"ECMWF IFS Ensemble ML Excessive Rainfall Probability — Day {p['day_num']} ({p['name']})",
-                ml_sub, f"{p_id}_ml_ero.png", current_run_dir,
+                f"ECMWF IFS {init_lbl}: ML Excessive Rainfall Probability (LightGBM {ml_bundle['version']})",
+                sub_title, f"{p_id}_ml_ero.png", current_run_dir,
             )
 
     del period_state
