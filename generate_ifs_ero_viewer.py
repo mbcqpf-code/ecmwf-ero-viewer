@@ -14,6 +14,7 @@ import matplotlib.pyplot as plt
 from matplotlib.colors import ListedColormap, BoundaryNorm
 import cartopy.crs as ccrs
 import cartopy.feature as cfeature
+import cartopy.io.shapereader as shpreader
 import cfgrib
 import numpy as np
 from PIL import Image
@@ -21,8 +22,19 @@ import requests
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
 import scipy.ndimage as ndimage
-from scipy.ndimage import maximum_filter
+from scipy.ndimage import maximum_filter, uniform_filter, gaussian_filter, distance_transform_edt
+from shapely.ops import unary_union
 import xarray as xr
+
+try:
+    from shapely import contains_xy as _shapely_contains_xy
+except ImportError:
+    from shapely.vectorized import contains as _shapely_contains_xy
+
+try:
+    import lightgbm as lgb
+except ImportError:
+    lgb = None
 
 warnings.filterwarnings('ignore')
 
@@ -36,6 +48,11 @@ WORKDIR = Path("./temp_download")
 WORKDIR.mkdir(exist_ok=True)
 CLIMO_PATH = Path("data/era5_conus_pw_percentiles_1950_2025.nc")
 IMFC_CLIMO_PATH = Path("data/era5_conus_imfc850_percentiles_1981_2025.nc")
+ML_MODEL_DIR = Path("data/models_v2")
+TERRAIN_CANDIDATES = [
+    Path("data/static_ecmwf_terrain_0p25.npz"),
+    ML_MODEL_DIR / "static_ecmwf_terrain_0p25.npz",
+]
 
 MAX_RUNS_TO_KEEP = 10
 MAX_NEW_ENS_RUNS_PER_JOB = 2
@@ -56,7 +73,14 @@ RADIUS_PTS = 2
 y_g, x_g = np.ogrid[-RADIUS_PTS:RADIUS_PTS + 1, -RADIUS_PTS:RADIUS_PTS + 1]
 CIRCULAR_FOOTPRINT_3D = ((x_g**2 + y_g**2) <= RADIUS_PTS**2).astype(np.uint8)[np.newaxis, :, :]
 
+# 150 km circular neighborhood footprint at 0.25 deg -> radius = 6 cells (matches LightGBM v2 training)
+y150, x150 = np.ogrid[-6:7, -6:7]
+FOOTPRINT_150KM_2D = ((x150**2 + y150**2) <= 36).astype(np.uint8)
+
 PROJ = ccrs.LambertConformal(central_longitude=-97.5, central_latitude=38.5)
+ML_ERO_PROJ = ccrs.LambertConformal(central_longitude=-96.0, central_latitude=38.5, standard_parallels=(33.0, 45.0))
+
+_CONUS_GEO_CACHE = {}
 
 
 def make_http_session():
@@ -73,7 +97,7 @@ def make_http_session():
     )
     adapter = HTTPAdapter(pool_connections=16, pool_maxsize=16, max_retries=retry)
     session.mount("https://", adapter)
-    session.headers.update({"User-Agent": "ECMWF-IFS-ERO-Viewer/1.0"})
+    session.headers.update({"User-Agent": "ECMWF-IFS-ERO-Viewer/2.0"})
     return session
 
 
@@ -86,6 +110,93 @@ def resolve_imfc_climo_path():
         return IMFC_CLIMO_PATH
     matches = sorted(Path("data").glob("era5_conus_imfc850_percentiles_*.nc"))
     return matches[-1] if matches else None
+
+
+def get_conus_geometries(lats, lons):
+    """Builds and caches the exact CONUS US land mask (matching training) + non-US mask geometries."""
+    key = (len(lats), len(lons), float(lats[0]), float(lons[0]))
+    if key in _CONUS_GEO_CACHE:
+        return _CONUS_GEO_CACHE[key]
+
+    shp_path = shpreader.natural_earth(resolution="50m", category="cultural", name="admin_0_countries")
+    us_geoms, non_us_geoms = [], []
+    for rec in shpreader.Reader(shp_path).records():
+        if rec.attributes.get("ISO_A3") == "USA" or rec.attributes.get("ADMIN") == "United States of America":
+            us_geoms.append(rec.geometry)
+        else:
+            non_us_geoms.append(rec.geometry)
+
+    lon_2d, lat_2d = np.meshgrid(lons, lats)
+    conus_mask = _shapely_contains_xy(unary_union(us_geoms), lon_2d, lat_2d) & (lat_2d >= 25.0) & (lat_2d <= 49.75)
+    _CONUS_GEO_CACHE[key] = (conus_mask, non_us_geoms, lon_2d.astype(np.float32), lat_2d.astype(np.float32))
+    return _CONUS_GEO_CACHE[key]
+
+
+def load_ml_ero_bundle():
+    """Loads the 5-fold LightGBM v2 ERO ensemble, metadata, and static 0.25° ECMWF terrain."""
+    if lgb is None:
+        print("Warning: lightgbm is not installed; skipping ML ERO probability product.")
+        return None
+
+    meta_path = ML_MODEL_DIR / "model_meta.json"
+    if not meta_path.exists():
+        print(f"Warning: {meta_path} not found; skipping ML ERO probability product.")
+        return None
+
+    terrain_path = next((p for p in TERRAIN_CANDIDATES if p.exists()), None)
+    if terrain_path is None:
+        print(f"Warning: static_ecmwf_terrain_0p25.npz not found in {[str(p) for p in TERRAIN_CANDIDATES]}; skipping ML ERO.")
+        return None
+
+    with open(meta_path, "r") as f:
+        meta = json.load(f)
+
+    boosters = []
+    for m_name in meta.get("fold_models", []):
+        m_path = ML_MODEL_DIR / m_name
+        if not m_path.exists():
+            print(f"Warning: missing fold model {m_path}; skipping ML ERO.")
+            return None
+        boosters.append(lgb.Booster(model_file=str(m_path)))
+
+    if not boosters:
+        print("Warning: no LightGBM fold models listed in model_meta.json; skipping ML ERO.")
+        return None
+
+    t_npz = np.load(terrain_path, allow_pickle=False)
+    terrain = {k: t_npz[k].astype(np.float32) for k in t_npz.files}
+    print(
+        f"Loaded LightGBM v2 ML ERO ensemble: {len(boosters)} folds | "
+        f"{len(meta['feature_names'])} features | terrain={terrain_path}"
+    )
+    return {
+        "boosters": boosters,
+        "feature_names": list(meta["feature_names"]),
+        "smooth_sigma_by_lead": meta.get("smooth_sigma_by_lead", {}),
+        "terrain": terrain,
+        "version": meta.get("version", "v2"),
+    }
+
+
+def smooth_masked_grid(vals_1d, mask_2d, sigma):
+    """Normalized 2D Gaussian convolution over CONUS land (prevents coastal ocean-zero dilution)."""
+    if sigma <= 0.0:
+        return np.clip(vals_1d, 0.0, 1.0).astype(np.float32)
+    g2d = np.zeros(mask_2d.shape, dtype=np.float32)
+    g2d[mask_2d] = vals_1d
+    w = mask_2d.astype(np.float32)
+    num = gaussian_filter(g2d * w, sigma=sigma, mode="constant", cval=0.0)
+    den = gaussian_filter(w, sigma=sigma, mode="constant", cval=0.0)
+    out = np.where(den > 1e-6, num / np.maximum(den, 1e-6), 0.0)
+    return np.clip(out[mask_2d], 0.0, 1.0).astype(np.float32)
+
+
+def unpack_with_coastal_bleed(vals_1d, mask_2d, max_dist_cells=2.2):
+    """Extends CONUS land probabilities ~2 cells across shorelines so 50m Cartopy masks clip cleanly."""
+    grid = np.zeros(mask_2d.shape, dtype=np.float32)
+    grid[mask_2d] = vals_1d
+    dist, (iy, ix) = distance_transform_edt(~mask_2d, return_indices=True)
+    return np.where(dist <= max_dist_cells, grid[iy, ix], 0.0).astype(np.float32)
 
 
 # ==========================================
@@ -290,6 +401,18 @@ def get_pending_and_available_cycles(max_lookback_hours=36):
 # ==========================================
 # 4. COLORMAPS & GRAPHICS RENDERING SYSTEM
 # ==========================================
+ML_ERO_LEVELS = [5, 15, 25, 40, 55, 70, 100]
+ML_ERO_COLORS = [
+    "#6eca47",  # 5–15%   (MRGL)
+    "#feff45",  # 15–25%  (Low SLGT)
+    "#eea92e",  # 25–40%  (High SLGT)
+    "#e43316",  # 40–55%  (Low MDT)
+    "#94342d",  # 55–70%  (High MDT)
+    "#e533f9",  # 70–100% (HIGH)
+]
+CMAP_ML_ERO = ListedColormap(ML_ERO_COLORS)
+NORM_ML_ERO = BoundaryNorm(ML_ERO_LEVELS, CMAP_ML_ERO.N)
+
 PROB_BOUNDS = [5, 10, 15, 20, 30, 40, 50, 70, 90]
 PROB_COLORS = ["#7bed9f", "#2ed573", "#ffeaa7", "#fdcb6e", "#f39c12", "#e17055", "#d63031", "#e84393", "#8e44ad"]
 CMAP_PROB = ListedColormap(PROB_COLORS)
@@ -337,6 +460,69 @@ def save_quantized_png(fig, out_path):
     with Image.open(out_path) as im:
         im_p = im.convert("RGB").convert("P", palette=Image.ADAPTIVE, colors=256)
         im_p.save(out_path, optimize=True)
+
+
+def render_ml_ero_plot(prob_land_1d, conus_mask, non_us_geoms, lon_2d, lat_2d, title, subtitle, filename, out_dir):
+    """Renders the flagship 6-tier calibrated LightGBM v2 Excessive Rainfall Probability map."""
+    peak_pct = float(prob_land_1d.max() * 100.0) if prob_land_1d.size else 0.0
+    prob_2d = unpack_with_coastal_bleed(prob_land_1d * 100.0, conus_mask, max_dist_cells=2.2)
+
+    fig = plt.figure(figsize=(13.5, 8.6), dpi=115, facecolor="white")
+    ax = fig.add_axes([0.03, 0.14, 0.94, 0.75], projection=ML_ERO_PROJ)
+    ax.set_extent([-123.5, -67.5, 24.5, 49.5], crs=ccrs.PlateCarree())
+    ax.set_facecolor("#dce8f2")
+    ax.add_feature(cfeature.LAND.with_scale("50m"), facecolor="#f4f5f7", edgecolor="none", zorder=0)
+
+    if peak_pct >= 5.0:
+        ax.contourf(
+            lon_2d, lat_2d, prob_2d, levels=ML_ERO_LEVELS, cmap=CMAP_ML_ERO, norm=NORM_ML_ERO,
+            extend="neither", transform=ccrs.PlateCarree(), zorder=2,
+        )
+        ax.contour(
+            lon_2d, lat_2d, prob_2d, levels=ML_ERO_LEVELS[:-1], colors="#222222",
+            linewidths=0.55, alpha=0.65, transform=ccrs.PlateCarree(), zorder=3,
+        )
+    else:
+        ax.text(
+            0.5, 0.5, "NO ≥5% EXCESSIVE RAINFALL RISK DETECTED IN THIS WINDOW",
+            transform=ax.transAxes, fontsize=15, color="#64748b",
+            ha="center", va="center", fontweight="bold", alpha=0.75, zorder=7,
+        )
+
+    # Crisp 50m ocean, lakes, and non-US countries above contourf (clips coastal bleed cleanly)
+    ax.add_feature(cfeature.OCEAN.with_scale("50m"), facecolor="#dce8f2", edgecolor="none", zorder=4)
+    ax.add_feature(cfeature.LAKES.with_scale("50m"), facecolor="#dce8f2", edgecolor="#8aa3b8", linewidth=0.5, zorder=4)
+    ax.add_geometries(non_us_geoms, crs=ccrs.PlateCarree(), facecolor="#e6e7ea", edgecolor="#999999", linewidth=0.5, zorder=4)
+    ax.add_feature(cfeature.STATES.with_scale("50m"), facecolor="none", edgecolor="#555555", linewidth=0.55, zorder=5)
+    ax.add_feature(cfeature.COASTLINE.with_scale("50m"), facecolor="none", edgecolor="#333333", linewidth=0.7, zorder=6)
+    ax.add_feature(cfeature.BORDERS.with_scale("50m"), facecolor="none", edgecolor="#333333", linewidth=0.8, zorder=6)
+
+    fig.text(0.032, 0.948, title, fontsize=14.5, fontweight="bold", color="#111111")
+    fig.text(0.032, 0.914, f"{subtitle}  |  Peak CONUS Prob: {peak_pct:.1f}%", fontsize=10.2, color="#444444")
+
+    cax = fig.add_axes([0.12, 0.055, 0.76, 0.032])
+    sm = plt.cm.ScalarMappable(cmap=CMAP_ML_ERO, norm=NORM_ML_ERO)
+    sm.set_array([])
+    cb = fig.colorbar(
+        sm, cax=cax, orientation="horizontal",
+        ticks=ML_ERO_LEVELS, spacing="uniform", drawedges=True,
+    )
+    cb.ax.set_xticklabels([f"{v}%" for v in ML_ERO_LEVELS], fontsize=9.8, fontweight="bold")
+    cb.outline.set_linewidth(0.9)
+    cb.dividers.set_color("#333333")
+    cb.dividers.set_linewidth(0.7)
+    for x_pos, lbl in [
+        (0.5 / 6, "MRGL (5–15%)"),
+        (2.0 / 6, "SLGT (15–40%)"),
+        (4.0 / 6, "MDT (40–70%)"),
+        (5.5 / 6, "HIGH (≥70%)"),
+    ]:
+        cb.ax.text(
+            x_pos, 1.32, lbl, transform=cb.ax.transAxes,
+            ha="center", va="bottom", fontsize=9.0, fontweight="bold", color="#222222",
+        )
+
+    save_quantized_png(fig, out_dir / filename)
 
 
 def render_plot(data, lats, lons, title, subtitle, cbar_label, filename, out_dir, plot_type="prob", placeholder_msg=None):
@@ -547,7 +733,7 @@ def _read_surface_vars_single_pass(sfc_file):
     return extracted["tp"], extracted["mucape"], extracted["tcwv"] / 25.4, lats_out, lons_out
 
 
-def process_ensemble_cycle(init_dt, climo_ds, imfc_climo_ds=None):
+def process_ensemble_cycle(init_dt, climo_ds, imfc_climo_ds=None, ml_bundle=None):
     cycle_id = init_dt.strftime("%Y%m%d_%H")
     date_str = init_dt.strftime("%Y%m%d")
     cycle_hr = init_dt.hour
@@ -604,6 +790,8 @@ def process_ensemble_cycle(init_dt, climo_ds, imfc_climo_ds=None):
                 for p in periods:
                     period_state[p["id"]] = {
                         "max_3h_qpf": np.zeros((n_mem, n_lat, n_lon), dtype=np.float32),
+                        "tp_start": None,
+                        "tp_end": None,
                         "max_cape": np.zeros((n_mem, n_lat, n_lon), dtype=np.float32),
                         "max_pw": np.zeros((n_mem, n_lat, n_lon), dtype=np.float32),
                         "imfc_24h": np.zeros((n_mem, n_lat, n_lon), dtype=np.float32),
@@ -635,6 +823,10 @@ def process_ensemble_cycle(init_dt, climo_ds, imfc_climo_ds=None):
             for p in periods:
                 st = period_state[p["id"]]
                 s0, s1 = p["f_start"], p["f_end"]
+                if step == s0:
+                    st["tp_start"] = tp_curr.copy()
+                if step == s1:
+                    st["tp_end"] = tp_curr.copy()
                 if s0 <= step <= s1:
                     st["max_cape"] = np.maximum(st["max_cape"], cape_curr)
                     st["max_pw"] = np.maximum(st["max_pw"], pw_curr)
@@ -659,7 +851,24 @@ def process_ensemble_cycle(init_dt, climo_ds, imfc_climo_ds=None):
     imfc_years_lbl = str(imfc_climo_ds.attrs.get("years", "1981-2025")).replace("-", "–") if imfc_climo_ds is not None else "1981–2025"
     init_lbl = init_dt.strftime("%Y%m%d %H") + "z"
 
-    for p in periods:
+    # Preload CONUS mask & static terrain slice once for ML ERO inference
+    conus_mask = non_us_geoms = lon_2d = lat_2d = land_lats = land_lons = terrain_land_map = None
+    if ml_bundle is not None:
+        conus_mask, non_us_geoms, lon_2d, lat_2d = get_conus_geometries(lats, lons)
+        n_land = int(conus_mask.sum())
+        land_lats = lat_2d[conus_mask]
+        land_lons = lon_2d[conus_mask]
+        t_shape = next(iter(ml_bundle["terrain"].values())).shape
+        if t_shape != conus_mask.shape:
+            print(f"Warning: terrain shape {t_shape} != IFS grid {conus_mask.shape}; skipping ML ERO.")
+            ml_bundle = None
+        else:
+            terrain_land_map = {k: arr[conus_mask] for k, arr in ml_bundle["terrain"].items()}
+
+    prev_q24_mean_land = []
+    prev_q24_150max_land = []
+
+    for p_idx, p in enumerate(periods):
         p_id = p["id"]
         st = period_state[p_id]
         valid_str = f"Valid: {p['valid_start'].strftime('%Y-%m-%d %H')}Z – {p['valid_end'].strftime('%Y-%m-%d %H')}Z"
@@ -667,8 +876,10 @@ def process_ensemble_cycle(init_dt, climo_ds, imfc_climo_ds=None):
 
         # 1. 24-hr Max 3-hr QPF Neighborhood Probabilities (0.5", 1.0", 1.5", 2.0") & 90th Pct
         neigh_qpf = maximum_filter(st["max_3h_qpf"], footprint=CIRCULAR_FOOTPRINT_3D, mode="nearest")
+        q3_probs = {}
         for thresh, tag in [(0.5, "050"), (1.0, "100"), (1.5, "150"), (2.0, "200")]:
             raw_prob = (neigh_qpf >= thresh).mean(axis=0) * 100.0
+            q3_probs[tag] = raw_prob
             disp_prob = np.where(raw_prob >= 5.0, raw_prob, np.nan)
             render_plot(
                 disp_prob, lats, lons,
@@ -786,6 +997,12 @@ def process_ensemble_cycle(init_dt, climo_ds, imfc_climo_ds=None):
         )
 
         # 5b. 850 hPa IMFC Anomaly vs ERA5 Climatology (Mean Rank, 90th Rank, Prob >90th, Prob >99th)
+        imfc_thresh_p90 = np.zeros_like(imfc_mean, dtype=np.float32)
+        imfc_rank_mean = np.zeros_like(imfc_mean, dtype=np.float32)
+        imfc_rank_p90 = np.zeros_like(imfc_mean, dtype=np.float32)
+        prob_imfc90 = np.zeros_like(imfc_mean, dtype=np.float32)
+        prob_imfc99 = np.zeros_like(imfc_mean, dtype=np.float32)
+
         if imfc_climo_ds is not None:
             imfc_climo_slice = imfc_climo_ds["imfc850_pct"].sel(dayofyear=p["midpoint_doy"]).sel(
                 latitude=lats, longitude=lons, method="nearest"
@@ -825,17 +1042,19 @@ def process_ensemble_cycle(init_dt, climo_ds, imfc_climo_ds=None):
             )
 
         # 6. 850 hPa CAPE Flux Convergence & Mean CAPE*V (Mean & 90th Pct)
+        icfc_mean = st["icfc_24h"].mean(axis=0)
+        icfc_p90 = np.percentile(st["icfc_24h"], 90, axis=0)
         mean_cu_cape = (st["sum_cu_cape"] / 24.0).mean(axis=0)
         mean_cv_cape = (st["sum_cv_cape"] / 24.0).mean(axis=0)
 
         render_cfc850_plot(
-            st["icfc_24h"].mean(axis=0), mean_cu_cape, mean_cv_cape, lats, lons,
+            icfc_mean, mean_cu_cape, mean_cv_cape, lats, lons,
             f"ECMWF IFS {init_lbl}: Ensemble Mean 24-hr Integrated 850 hPa CAPE Flux Convergence",
             sub_title, "24-hr Integrated 850 hPa CAPE Flux Convergence (kJ/kg) & Vector-Mean CAPE·V",
             f"{p_id}_cfc850_mean.png", current_run_dir
         )
         render_cfc850_plot(
-            np.percentile(st["icfc_24h"], 90, axis=0), mean_cu_cape, mean_cv_cape, lats, lons,
+            icfc_p90, mean_cu_cape, mean_cv_cape, lats, lons,
             f"ECMWF IFS {init_lbl}: 90th Percentile 24-hr Integrated 850 hPa CAPE Flux Convergence",
             sub_title, "90th Percentile 24-hr Integrated 850 hPa CAPE Flux Convergence (kJ/kg) & Vector-Mean CAPE·V",
             f"{p_id}_cfc850_p90.png", current_run_dir
@@ -915,6 +1134,113 @@ def process_ensemble_cycle(init_dt, climo_ds, imfc_climo_ds=None):
             sub_title, "Ensemble Probability of High-End Flash Flood Overlap (FFI ≥ 2.0) (%)",
             f"{p_id}_ffi_prob2.png", current_run_dir, plot_type="prob"
         )
+
+        # 9. LightGBM v2 Calibrated Excessive Rainfall Probability (ML ERO)
+        if ml_bundle is not None and st["tp_start"] is not None and st["tp_end"] is not None:
+            q3_mean = neigh_qpf.mean(axis=0)
+            q3_std = neigh_qpf.std(axis=0)
+            q3_150_max = maximum_filter(q3_mean, footprint=FOOTPRINT_150KM_2D, mode="nearest")
+            q3_150_mean = uniform_filter(q3_mean, size=13, mode="nearest")
+
+            q24_raw = np.clip((st["tp_end"] - st["tp_start"]) * 39.3701, 0.0, None)
+            nq24 = maximum_filter(q24_raw, footprint=CIRCULAR_FOOTPRINT_3D, mode="nearest")
+            q24_mean = nq24.mean(axis=0)
+            q24_p90 = np.percentile(nq24, 90, axis=0)
+            q24_std = nq24.std(axis=0)
+            q24_150_max = maximum_filter(q24_mean, footprint=FOOTPRINT_150KM_2D, mode="nearest")
+            q24_150_mean = uniform_filter(q24_mean, size=13, mode="nearest")
+            imfc_150_max = maximum_filter(imfc_mean, footprint=FOOTPRINT_150KM_2D, mode="nearest")
+
+            q3_m_l = q3_mean[conus_mask].astype(np.float32)
+            q3_p90_l = qpf_p90[conus_mask].astype(np.float32)
+            q3_150_l = q3_150_max[conus_mask].astype(np.float32)
+            q24_m_l = q24_mean[conus_mask].astype(np.float32)
+            q24_150_l = q24_150_max[conus_mask].astype(np.float32)
+            pw_m_l = pw_mean[conus_mask].astype(np.float32)
+            imfc_m_l = imfc_mean[conus_mask].astype(np.float32)
+            cape_90_l = cape_p90[conus_mask].astype(np.float32)
+
+            if p_idx >= 1:
+                prev1_q24 = prev_q24_mean_land[p_idx - 1]
+                prev1_150 = prev_q24_150max_land[p_idx - 1]
+                prior48_q = (prev1_q24 + prev_q24_mean_land[p_idx - 2]) if p_idx >= 2 else prev1_q24
+                qpf48_tot = q24_m_l + prev1_q24
+            else:
+                nan_land = np.full(n_land, np.nan, dtype=np.float32)
+                prev1_q24 = prev1_150 = prior48_q = qpf48_tot = nan_land
+
+            prev_q24_mean_land.append(q24_m_l)
+            prev_q24_150max_land.append(q24_150_l)
+
+            doy = p["midpoint_doy"]
+            feat_dict = {
+                "qpf3h_mean": q3_m_l,
+                "qpf3h_p90": q3_p90_l,
+                "qpf3h_std": q3_std[conus_mask].astype(np.float32),
+                "qpf3h_prob_050": q3_probs["050"][conus_mask].astype(np.float32),
+                "qpf3h_prob_100": q3_probs["100"][conus_mask].astype(np.float32),
+                "qpf3h_prob_150": q3_probs["150"][conus_mask].astype(np.float32),
+                "qpf3h_prob_200": q3_probs["200"][conus_mask].astype(np.float32),
+                "qpf3h_150km_max": q3_150_l,
+                "qpf3h_150km_mean": q3_150_mean[conus_mask].astype(np.float32),
+                "qpf24h_mean": q24_m_l,
+                "qpf24h_p90": q24_p90[conus_mask].astype(np.float32),
+                "qpf24h_std": q24_std[conus_mask].astype(np.float32),
+                "qpf24h_prob_100": ((nq24 >= 1.0).mean(axis=0) * 100.0)[conus_mask].astype(np.float32),
+                "qpf24h_prob_200": ((nq24 >= 2.0).mean(axis=0) * 100.0)[conus_mask].astype(np.float32),
+                "qpf24h_prob_300": ((nq24 >= 3.0).mean(axis=0) * 100.0)[conus_mask].astype(np.float32),
+                "qpf24h_150km_max": q24_150_l,
+                "qpf24h_150km_mean": q24_150_mean[conus_mask].astype(np.float32),
+                "pw_mean": pw_m_l,
+                "pw_p90": pw_p90[conus_mask].astype(np.float32),
+                "pw_rank_mean": rank_mean[conus_mask].astype(np.float32),
+                "pw_rank_p90": rank_p90[conus_mask].astype(np.float32),
+                "pw_prob_p90": prob_pw90[conus_mask].astype(np.float32),
+                "pw_prob_p99": prob_pw99[conus_mask].astype(np.float32),
+                "imfc_mean": imfc_m_l,
+                "imfc_p90": imfc_p90[conus_mask].astype(np.float32),
+                "imfc_persist_prob": prob_persist[conus_mask].astype(np.float32),
+                "imfc_150km_max": imfc_150_max[conus_mask].astype(np.float32),
+                "imfc_rank_mean": imfc_rank_mean[conus_mask].astype(np.float32),
+                "imfc_rank_p90": imfc_rank_p90[conus_mask].astype(np.float32),
+                "imfc_prob_p90": prob_imfc90[conus_mask].astype(np.float32),
+                "imfc_prob_p99": prob_imfc99[conus_mask].astype(np.float32),
+                "cape_mean": cape_mean[conus_mask].astype(np.float32),
+                "cape_p90": cape_90_l,
+                "icfc_mean": icfc_mean[conus_mask].astype(np.float32),
+                "icfc_p90": icfc_p90[conus_mask].astype(np.float32),
+                "qpf3h_ratio_24h": q3_m_l / (q24_m_l + 0.05),
+                "pw_x_imfc": pw_m_l * imfc_m_l,
+                "qpf3h_x_logcape": q3_p90_l * np.log1p(np.maximum(cape_90_l, 0.0)),
+                "qpf3h_disp_ratio": q3_150_l / (q3_m_l + 0.05),
+                "prev1d_qpf24h_mean": prev1_q24,
+                "prev1d_qpf24h_150km_max": prev1_150,
+                "prior48h_qpf_mean": prior48_q,
+                "qpf48h_total_mean": qpf48_tot,
+                "pw_climo_p90": thresh_p90[conus_mask].astype(np.float32),
+                "imfc_climo_p90": imfc_thresh_p90[conus_mask].astype(np.float32),
+                "lead_day": np.full(n_land, float(p["day_num"]), dtype=np.float32),
+                "sin_doy": np.full(n_land, float(np.sin(2.0 * np.pi * doy / 365.25)), dtype=np.float32),
+                "cos_doy": np.full(n_land, float(np.cos(2.0 * np.pi * doy / 365.25)), dtype=np.float32),
+                "lat": land_lats,
+                "lon": land_lons,
+            }
+            feat_dict.update(terrain_land_map)
+
+            X_day = np.column_stack([feat_dict[name] for name in ml_bundle["feature_names"]]).astype(np.float32)
+            raw_prob = np.mean([b.predict(X_day) for b in ml_bundle["boosters"]], axis=0).astype(np.float32)
+            sigma = float(ml_bundle["smooth_sigma_by_lead"].get(str(p["day_num"]), 0.0))
+            ml_prob = smooth_masked_grid(raw_prob, conus_mask, sigma)
+
+            ml_sub = (
+                f"Init: {init_dt.strftime('%Y-%m-%d %H')}Z  |  {valid_str}  |  "
+                f"LightGBM {ml_bundle['version']} (5-Fold 50-Mem IFS)"
+            )
+            render_ml_ero_plot(
+                ml_prob, conus_mask, non_us_geoms, lon_2d, lat_2d,
+                f"ECMWF IFS Ensemble ML Excessive Rainfall Probability — Day {p['day_num']} ({p['name']})",
+                ml_sub, f"{p_id}_ml_ero.png", current_run_dir,
+            )
 
     del period_state
     gc.collect()
@@ -1113,6 +1439,9 @@ def build_frontend_html(dest_path):
     .btn-det { background: #163326; border-color: #26543f; color: #6ee7b7; }
     .btn-det:hover:not(:disabled) { background: #1f4735; color: #fff; }
     .btn-det.active { background: #059669; border-color: #10b981; color: #fff; }
+    .btn-ml { background: #2d1640; border-color: #6b21a8; color: #f0abfc; }
+    .btn-ml:hover:not(:disabled) { background: #4c1d95; color: #fff; }
+    .btn-ml.active { background: #9333ea; border-color: #c084fc; color: #fff; }
     .btn-help { background: #1e293b; color: #7dd3fc; border-color: #334155; }
     .btn-help:hover { background: #334155; color: #fff; }
 
@@ -1149,6 +1478,10 @@ def build_frontend_html(dest_path):
       border-color: #3b82f6;
       background: #10192e;
     }
+    .prod-pod.ml-pod.active-pod {
+      border-color: #c084fc;
+      background: #1b102c;
+    }
     .pod-title {
       font-size: 9.5px;
       font-weight: 800;
@@ -1159,6 +1492,9 @@ def build_frontend_html(dest_path):
       border-right: 1px solid var(--border);
       margin-right: 1px;
       white-space: nowrap;
+    }
+    .prod-pod.ml-pod .pod-title {
+      color: #e879f9;
     }
     .prod-pod.env-pod .pod-title {
       color: #34d399;
@@ -1233,7 +1569,7 @@ def build_frontend_html(dest_path):
   <div class="header">
     <div class="header-titles">
       <h2>ECMWF IFS Day 1–5 Excessive Rainfall &amp; Moisture Guidance</h2>
-      <p id="subStatus">50-Member 0.25° Ensemble + 9 km (0.1°) Deterministic IFS</p>
+      <p id="subStatus">50-Member 0.25° Ensemble + LightGBM v2 ML ERO + 9 km (0.1°) Deterministic IFS</p>
     </div>
     <div class="btn-group">
       <span class="group-label">View:</span>
@@ -1302,6 +1638,19 @@ def build_frontend_html(dest_path):
         <button class="modal-close" onclick="toggleHelpModal(false)">&times;</button>
       </div>
       <div class="help-grid">
+        <div class="help-section">
+          <h4>🤖 ML ERO — LightGBM v2 Calibrated Excessive Rainfall Probability</h4>
+          <div class="help-item">
+            <b>Model &amp; Calibration:</b> A 5-fold time-blocked LightGBM ensemble trained on two full years (2024–2026) of ECMWF 0.25° IFS ensembles against impact-weighted WPC Unified Flood Verification System (UFVS) observations within 40 km (Flash Flood LSR = 1.00, Dual ST4&gt;FFG &amp; ARI = 0.80, Single FFG/ARI = 0.45, Flood LSR/USGS = 0.25), with lead-day-specific land-masked Gaussian smoothing.
+          </div>
+          <div class="help-item">
+            <b>Predictors:</b> Combines 50-km and 150-km 3-hr &amp; 24-hr QPF statistics, multi-day prior-QPF soil preconditioning (Days 2–5), MUCAPE, 850 hPa IMFC/ICFC, ERA5 PWAT &amp; IMFC climatological percentiles/baselines, and native 0.25° ECMWF terrain elevation and relief.
+          </div>
+          <div class="help-item">
+            <b>6-Tier Probability Scale:</b> Aligned directly to operational WPC ERO risk categories with split SLGT/MDT sub-tiers: <b>5–15% (MRGL)</b>, <b>15–25% &amp; 25–40% (SLGT)</b>, <b>40–55% &amp; 55–70% (MDT)</b>, and <b>≥70% (HIGH)</b>.
+          </div>
+        </div>
+
         <div class="help-section">
           <h4>🌧️ 3-Hr QPF (24-hr Max 3-Hourly Rate — 0.25° ENS &amp; 9 km DET)</h4>
           <div class="help-item">
@@ -1382,8 +1731,8 @@ def build_frontend_html(dest_path):
   <script>
     let manifest = { runs: [] };
     let currentRunId = '';
-    let currentProd = 'qpf_prob_100';
-    let currentPeriod = 'p3';
+    let currentProd = 'ml_ero';
+    let currentPeriod = 'p1';
     let currentValidEnd = '';
     let layoutMode = 'single';
     const preloadedImages = new Map();
@@ -1452,7 +1801,14 @@ def build_frontend_html(dest_path):
         ]
       },
 
-      // ROW 3: Composites
+      // ROW 3: ML ERO & Composites
+      {
+        group: 'ML ERO',
+        isMl: true,
+        items: [
+          { id: 'ml_ero', name: 'LightGBM v2', fullName: 'ML ERO Probability (LightGBM v2)', isMlBtn: true }
+        ]
+      },
       {
         group: 'Env Composite',
         isEnv: true,
@@ -1481,9 +1837,9 @@ def build_frontend_html(dest_path):
       const grid = document.getElementById('productGrid');
       grid.innerHTML = PRODUCT_GROUPS.map((grp, gIdx) => {
         const hasActive = grp.items.some(it => it.id === currentProd);
-        const podExtraCls = grp.isEnv ? ' env-pod' : (grp.isFfi ? ' ffi-pod' : '');
+        const podExtraCls = grp.isMl ? ' ml-pod' : (grp.isEnv ? ' env-pod' : (grp.isFfi ? ' ffi-pod' : ''));
         const btns = grp.items.map(it => {
-          const detCls = it.isDet ? ' btn-det' : '';
+          const detCls = it.isDet ? ' btn-det' : (it.isMlBtn ? ' btn-ml' : '');
           const actCls = it.id === currentProd ? ' active' : '';
           return `<button class="btn${detCls}${actCls}" data-prod="${it.id}" onclick="setProduct(this)">${it.name}</button>`;
         }).join('');
@@ -1511,16 +1867,15 @@ def build_frontend_html(dest_path):
 
         if (manifest.updated_utc) {
           document.getElementById('subStatus').textContent =
-            `50-Member 0.25° Ensemble + 9 km (0.1°) Deterministic IFS  |  Last Checked: ${manifest.updated_utc}`;
+            `50-Member 0.25° Ensemble + LightGBM v2 ML ERO + 9 km (0.1°) Deterministic IFS  |  Last Checked: ${manifest.updated_utc}`;
         }
 
         currentRunId = manifest.latest || manifest.runs[0].id;
         const activeRun = manifest.runs.find(r => r.id === currentRunId) || manifest.runs[0];
 
         if (activeRun.periods.length > 0) {
-          const defIdx = Math.min(2, activeRun.periods.length - 1);
-          currentPeriod = activeRun.periods[defIdx].id;
-          currentValidEnd = activeRun.periods[defIdx].valid_end;
+          currentPeriod = activeRun.periods[0].id;
+          currentValidEnd = activeRun.periods[0].valid_end;
         }
 
         const runSel = document.getElementById('runSelect');
@@ -1566,7 +1921,7 @@ def build_frontend_html(dest_path):
 
       const matchP = secondaryRun.periods.find(p => p.valid_end === currentValidEnd);
       document.getElementById('pane2Period').value = matchP ? matchP.id : secondaryRun.periods[0].id;
-      document.getElementById('pane2Prod').value = manifest.runs.length > 1 ? currentProd : 'qpf_det_9km';
+      document.getElementById('pane2Prod').value = manifest.runs.length > 1 ? currentProd : 'qpf_prob_100';
     }
 
     function populatePeriodDropdown(panePrefix, runObj) {
@@ -1815,9 +2170,10 @@ def run_production():
             print(f"Loaded 850 hPa IMFC climatology: {imfc_path}")
         else:
             print("Warning: 850 hPa IMFC climatology NetCDF not found in data/; skipping IMFC climo plots.")
+        ml_bundle = load_ml_ero_bundle()
         try:
             for cand_dt in pending_cycles[:MAX_NEW_ENS_RUNS_PER_JOB]:
-                process_ensemble_cycle(cand_dt, climo_ds, imfc_climo_ds=imfc_climo_ds)
+                process_ensemble_cycle(cand_dt, climo_ds, imfc_climo_ds=imfc_climo_ds, ml_bundle=ml_bundle)
         except Exception as e:
             print(f"Warning: cycle processing interrupted ({e}); will retry on next scheduled run.")
         finally:
