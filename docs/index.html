@@ -67,6 +67,9 @@
     .btn-det { background: #163326; border-color: #26543f; color: #6ee7b7; }
     .btn-det:hover:not(:disabled) { background: #1f4735; color: #fff; }
     .btn-det.active { background: #059669; border-color: #10b981; color: #fff; }
+    .btn-ml { background: #2d1640; border-color: #6b21a8; color: #f0abfc; }
+    .btn-ml:hover:not(:disabled) { background: #4c1d95; color: #fff; }
+    .btn-ml.active { background: #9333ea; border-color: #c084fc; color: #fff; }
     .btn-help { background: #1e293b; color: #7dd3fc; border-color: #334155; }
     .btn-help:hover { background: #334155; color: #fff; }
 
@@ -103,6 +106,10 @@
       border-color: #3b82f6;
       background: #10192e;
     }
+    .prod-pod.ml-pod.active-pod {
+      border-color: #c084fc;
+      background: #1b102c;
+    }
     .pod-title {
       font-size: 9.5px;
       font-weight: 800;
@@ -113,6 +120,9 @@
       border-right: 1px solid var(--border);
       margin-right: 1px;
       white-space: nowrap;
+    }
+    .prod-pod.ml-pod .pod-title {
+      color: #e879f9;
     }
     .prod-pod.env-pod .pod-title {
       color: #34d399;
@@ -187,7 +197,7 @@
   <div class="header">
     <div class="header-titles">
       <h2>ECMWF IFS Day 1–5 Excessive Rainfall &amp; Moisture Guidance</h2>
-      <p id="subStatus">50-Member 0.25° Ensemble + 9 km (0.1°) Deterministic IFS</p>
+      <p id="subStatus">50-Member 0.25° Ensemble + LightGBM v2 ML ERO + 9 km (0.1°) Deterministic IFS</p>
     </div>
     <div class="btn-group">
       <span class="group-label">View:</span>
@@ -256,6 +266,19 @@
         <button class="modal-close" onclick="toggleHelpModal(false)">&times;</button>
       </div>
       <div class="help-grid">
+        <div class="help-section">
+          <h4>🤖 ML ERO — LightGBM v2 Calibrated Excessive Rainfall Probability</h4>
+          <div class="help-item">
+            <b>Model &amp; Calibration:</b> A 5-fold time-blocked LightGBM ensemble trained on two full years (2024–2026) of ECMWF 0.25° IFS ensembles against impact-weighted WPC Unified Flood Verification System (UFVS) observations within 40 km (Flash Flood LSR = 1.00, Dual ST4&gt;FFG &amp; ARI = 0.80, Single FFG/ARI = 0.45, Flood LSR/USGS = 0.25), with lead-day-specific land-masked Gaussian smoothing.
+          </div>
+          <div class="help-item">
+            <b>Predictors:</b> Combines 50-km and 150-km 3-hr &amp; 24-hr QPF statistics, multi-day prior-QPF soil preconditioning (Days 2–5), MUCAPE, 850 hPa IMFC/ICFC, ERA5 PWAT &amp; IMFC climatological percentiles/baselines, and native 0.25° ECMWF terrain elevation and relief.
+          </div>
+          <div class="help-item">
+            <b>6-Tier Probability Scale:</b> Aligned directly to operational WPC ERO risk categories with split SLGT/MDT sub-tiers: <b>5–15% (MRGL)</b>, <b>15–25% &amp; 25–40% (SLGT)</b>, <b>40–55% &amp; 55–70% (MDT)</b>, and <b>≥70% (HIGH)</b>.
+          </div>
+        </div>
+
         <div class="help-section">
           <h4>🌧️ 3-Hr QPF (24-hr Max 3-Hourly Rate — 0.25° ENS &amp; 9 km DET)</h4>
           <div class="help-item">
@@ -336,8 +359,8 @@
   <script>
     let manifest = { runs: [] };
     let currentRunId = '';
-    let currentProd = 'qpf_prob_100';
-    let currentPeriod = 'p3';
+    let currentProd = 'ml_ero';
+    let currentPeriod = 'p1';
     let currentValidEnd = '';
     let layoutMode = 'single';
     const preloadedImages = new Map();
@@ -406,7 +429,14 @@
         ]
       },
 
-      // ROW 3: Composites
+      // ROW 3: ML ERO & Composites
+      {
+        group: 'ML ERO',
+        isMl: true,
+        items: [
+          { id: 'ml_ero', name: 'LightGBM v2', fullName: 'ML ERO Probability (LightGBM v2)', isMlBtn: true }
+        ]
+      },
       {
         group: 'Env Composite',
         isEnv: true,
@@ -435,9 +465,9 @@
       const grid = document.getElementById('productGrid');
       grid.innerHTML = PRODUCT_GROUPS.map((grp, gIdx) => {
         const hasActive = grp.items.some(it => it.id === currentProd);
-        const podExtraCls = grp.isEnv ? ' env-pod' : (grp.isFfi ? ' ffi-pod' : '');
+        const podExtraCls = grp.isMl ? ' ml-pod' : (grp.isEnv ? ' env-pod' : (grp.isFfi ? ' ffi-pod' : ''));
         const btns = grp.items.map(it => {
-          const detCls = it.isDet ? ' btn-det' : '';
+          const detCls = it.isDet ? ' btn-det' : (it.isMlBtn ? ' btn-ml' : '');
           const actCls = it.id === currentProd ? ' active' : '';
           return `<button class="btn${detCls}${actCls}" data-prod="${it.id}" onclick="setProduct(this)">${it.name}</button>`;
         }).join('');
@@ -465,16 +495,15 @@
 
         if (manifest.updated_utc) {
           document.getElementById('subStatus').textContent =
-            `50-Member 0.25° Ensemble + 9 km (0.1°) Deterministic IFS  |  Last Checked: ${manifest.updated_utc}`;
+            `50-Member 0.25° Ensemble + LightGBM v2 ML ERO + 9 km (0.1°) Deterministic IFS  |  Last Checked: ${manifest.updated_utc}`;
         }
 
         currentRunId = manifest.latest || manifest.runs[0].id;
         const activeRun = manifest.runs.find(r => r.id === currentRunId) || manifest.runs[0];
 
         if (activeRun.periods.length > 0) {
-          const defIdx = Math.min(2, activeRun.periods.length - 1);
-          currentPeriod = activeRun.periods[defIdx].id;
-          currentValidEnd = activeRun.periods[defIdx].valid_end;
+          currentPeriod = activeRun.periods[0].id;
+          currentValidEnd = activeRun.periods[0].valid_end;
         }
 
         const runSel = document.getElementById('runSelect');
@@ -520,7 +549,7 @@
 
       const matchP = secondaryRun.periods.find(p => p.valid_end === currentValidEnd);
       document.getElementById('pane2Period').value = matchP ? matchP.id : secondaryRun.periods[0].id;
-      document.getElementById('pane2Prod').value = manifest.runs.length > 1 ? currentProd : 'qpf_det_9km';
+      document.getElementById('pane2Prod').value = manifest.runs.length > 1 ? currentProd : 'qpf_prob_100';
     }
 
     function populatePeriodDropdown(panePrefix, runObj) {
