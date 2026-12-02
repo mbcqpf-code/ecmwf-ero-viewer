@@ -38,6 +38,12 @@ try:
 except ImportError:
     lgb = None
 
+try:
+    from ffg_live import fetch_live_ffg_0p25, build_v3_feature_matrix
+except ImportError:
+    fetch_live_ffg_0p25 = None
+    build_v3_feature_matrix = None
+
 warnings.filterwarnings('ignore')
 
 # ==========================================
@@ -51,9 +57,11 @@ WORKDIR.mkdir(exist_ok=True)
 CLIMO_PATH = Path("data/era5_conus_pw_percentiles_1950_2025.nc")
 IMFC_CLIMO_PATH = Path("data/era5_conus_imfc850_percentiles_1981_2025.nc")
 ML_MODEL_DIR = Path("data/models_v2")
+ML_V3_MODEL_DIR = Path("data/models_v3_ffg")
 TERRAIN_CANDIDATES = [
     Path("data/static_ecmwf_terrain_0p25.npz"),
     ML_MODEL_DIR / "static_ecmwf_terrain_0p25.npz",
+    ML_V3_MODEL_DIR / "static_ecmwf_terrain_0p25.npz",
 ]
 
 # Official NOAA/NWS ArcGIS REST GeoJSON endpoint for County Warning Area boundaries
@@ -84,7 +92,7 @@ RADIUS_PTS = 2
 y_g, x_g = np.ogrid[-RADIUS_PTS:RADIUS_PTS + 1, -RADIUS_PTS:RADIUS_PTS + 1]
 CIRCULAR_FOOTPRINT_3D = ((x_g**2 + y_g**2) <= RADIUS_PTS**2).astype(np.uint8)[np.newaxis, :, :]
 
-# 150 km circular neighborhood footprint at 0.25 deg -> radius = 6 cells (matches LightGBM v2 training)
+# 150 km circular neighborhood footprint at 0.25 deg -> radius = 6 cells (matches LightGBM v2/v3 training)
 y150, x150 = np.ogrid[-6:7, -6:7]
 FOOTPRINT_150KM_2D = ((x150**2 + y150**2) <= 36).astype(np.uint8)
 
@@ -113,7 +121,7 @@ def make_http_session():
     )
     adapter = HTTPAdapter(pool_connections=16, pool_maxsize=16, max_retries=retry)
     session.mount("https://", adapter)
-    session.headers.update({"User-Agent": "ECMWF-IFS-ERO-Viewer/2.1"})
+    session.headers.update({"User-Agent": "ECMWF-IFS-ERO-Viewer/3.0"})
     return session
 
 
@@ -148,49 +156,64 @@ def get_conus_geometries(lats, lons):
     return _CONUS_GEO_CACHE[key]
 
 
-def load_ml_ero_bundle():
-    """Loads the 5-fold LightGBM v2 ERO ensemble, metadata, and static 0.25° ECMWF terrain."""
+def load_ml_ero_bundle(model_dir=ML_MODEL_DIR, label="v2"):
+    """Loads a 5-fold LightGBM ERO ensemble (v2 or v3_ffg), metadata, and static 0.25° ECMWF terrain."""
     if lgb is None:
-        print("Warning: lightgbm is not installed; skipping ML ERO probability product.")
+        print(f"Warning: lightgbm is not installed; skipping ML ERO {label} product.")
         return None
 
-    meta_path = ML_MODEL_DIR / "model_meta.json"
+    model_dir = Path(model_dir)
+    meta_path = model_dir / "model_meta.json"
     if not meta_path.exists():
-        print(f"Warning: {meta_path} not found; skipping ML ERO probability product.")
+        print(f"Info: {meta_path} not found; skipping ML ERO {label} product.")
         return None
 
     terrain_path = next((p for p in TERRAIN_CANDIDATES if p.exists()), None)
     if terrain_path is None:
-        print(f"Warning: static_ecmwf_terrain_0p25.npz not found in {[str(p) for p in TERRAIN_CANDIDATES]}; skipping ML ERO.")
+        print(f"Warning: static_ecmwf_terrain_0p25.npz not found in {[str(p) for p in TERRAIN_CANDIDATES]}; skipping ML ERO {label}.")
         return None
 
     with open(meta_path, "r") as f:
         meta = json.load(f)
 
+    uses_ffg = bool(meta.get("uses_ffg", "ffg3h" in meta.get("feature_names", [])))
+    if uses_ffg and (fetch_live_ffg_0p25 is None or build_v3_feature_matrix is None):
+        print(f"Warning: ffg_live.py not found alongside generate_ifs_ero_viewer.py; skipping ML ERO {label}.")
+        return None
+
     boosters = []
     for m_name in meta.get("fold_models", []):
-        m_path = ML_MODEL_DIR / m_name
+        m_path = model_dir / m_name
         if not m_path.exists():
-            print(f"Warning: missing fold model {m_path}; skipping ML ERO.")
+            print(f"Warning: missing fold model {m_path}; skipping ML ERO {label}.")
             return None
         boosters.append(lgb.Booster(model_file=str(m_path)))
 
     if not boosters:
-        print("Warning: no LightGBM fold models listed in model_meta.json; skipping ML ERO.")
+        print(f"Warning: no LightGBM fold models listed in {meta_path}; skipping ML ERO {label}.")
         return None
 
     t_npz = np.load(terrain_path, allow_pickle=False)
-    terrain = {k: t_npz[k].astype(np.float32) for k in t_npz.files}
+    terrain = {
+        k: t_npz[k].astype(np.float32)
+        for k in t_npz.files
+        if k not in ("lats", "lons", "conus_mask") and t_npz[k].ndim == 2
+    }
+    ffg_sigma = meta.get("ffg_smooth_sigma")
+    ffg_sigma = float(ffg_sigma) if ffg_sigma is not None else 0.75
+
     print(
-        f"Loaded LightGBM v2 ML ERO ensemble: {len(boosters)} folds | "
-        f"{len(meta['feature_names'])} features | terrain={terrain_path}"
+        f"Loaded LightGBM {label} ML ERO ensemble: {len(boosters)} folds | "
+        f"{len(meta['feature_names'])} features | uses_ffg={uses_ffg} | terrain={terrain_path}"
     )
     return {
         "boosters": boosters,
         "feature_names": list(meta["feature_names"]),
         "smooth_sigma_by_lead": meta.get("smooth_sigma_by_lead", {}),
         "terrain": terrain,
-        "version": meta.get("version", "v2"),
+        "version": meta.get("version", label),
+        "uses_ffg": uses_ffg,
+        "ffg_smooth_sigma": ffg_sigma,
     }
 
 
@@ -271,7 +294,6 @@ def ensure_cwa_overlay():
         for sp in ax.spines.values():
             sp.set_visible(False)
 
-        # Subtle white halo + crisp dark-slate CWA border so lines read cleanly over both light and vivid shading
         ax.add_geometries(
             geoms, crs=ccrs.PlateCarree(),
             facecolor="none", edgecolor="#ffffff", linewidth=1.6, alpha=0.60, zorder=2,
@@ -281,7 +303,6 @@ def ensure_cwa_overlay():
             facecolor="none", edgecolor="#0f172a", linewidth=0.80, alpha=0.88, zorder=3,
         )
 
-        # Compact 3-letter WFO identifiers with crisp white halo
         halo = [path_effects.withStroke(linewidth=1.8, foreground="white", alpha=0.88)]
         for cwa_id, lon_c, lat_c in labels:
             ax.text(
@@ -568,7 +589,7 @@ def save_quantized_png(fig, out_path):
 
 
 def render_ml_ero_plot(prob_land_1d, conus_mask, non_us_geoms, lon_2d, lat_2d, title, subtitle, filename, out_dir):
-    """Renders the 6-tier calibrated LightGBM v2 ERO map locked to the exact viewer projection & canvas."""
+    """Renders the 6-tier calibrated LightGBM ERO map locked to the exact viewer projection & canvas."""
     peak_pct = float(prob_land_1d.max() * 100.0) if prob_land_1d.size else 0.0
     prob_2d = unpack_with_coastal_bleed(prob_land_1d * 100.0, conus_mask, max_dist_cells=2.2)
 
@@ -591,7 +612,6 @@ def render_ml_ero_plot(prob_land_1d, conus_mask, non_us_geoms, lon_2d, lat_2d, t
             fontsize=18, color="gray", ha="center", va="center", fontweight="bold", alpha=0.6, zorder=7,
         )
 
-    # Mask ocean, lakes, and non-US land above contourf (clips coastal bleed cleanly while matching other maps)
     ax.add_feature(cfeature.OCEAN, facecolor="#eef2f5", zorder=4)
     ax.add_feature(cfeature.LAKES, facecolor="#eef2f5", edgecolor="none", zorder=4)
     ax.add_geometries(non_us_geoms, crs=ccrs.PlateCarree(), facecolor="#f8f9fa", edgecolor="none", zorder=4)
@@ -599,7 +619,7 @@ def render_ml_ero_plot(prob_land_1d, conus_mask, non_us_geoms, lon_2d, lat_2d, t
     ax.add_feature(cfeature.COASTLINE, linewidth=1.0, edgecolor="#333333", zorder=6)
     ax.add_feature(cfeature.BORDERS, linewidth=0.9, edgecolor="#333333", zorder=6)
 
-    ax.set_title(f"{title} | Peak: {peak_pct:.1f}%\n{subtitle}", fontsize=11.0, fontweight="bold", loc="left", linespacing=1.3)
+    ax.set_title(f"{title} | Peak: {peak_pct:.1f}%\n{subtitle}", fontsize=10.6, fontweight="bold", loc="left", linespacing=1.3)
 
     cbar_ax = fig.add_axes(CBAR_RECT)
     sm = plt.cm.ScalarMappable(cmap=CMAP_ML_ERO, norm=NORM_ML_ERO)
@@ -837,7 +857,7 @@ def _read_surface_vars_single_pass(sfc_file):
     return extracted["tp"], extracted["mucape"], extracted["tcwv"] / 25.4, lats_out, lons_out
 
 
-def process_ensemble_cycle(init_dt, climo_ds, imfc_climo_ds=None, ml_bundle=None):
+def process_ensemble_cycle(init_dt, climo_ds, imfc_climo_ds=None, ml_bundle_v2=None, ml_bundle_v3=None):
     cycle_id = init_dt.strftime("%Y%m%d_%H")
     date_str = init_dt.strftime("%Y%m%d")
     cycle_hr = init_dt.hour
@@ -955,19 +975,32 @@ def process_ensemble_cycle(init_dt, climo_ds, imfc_climo_ds=None, ml_bundle=None
     imfc_years_lbl = str(imfc_climo_ds.attrs.get("years", "1981-2025")).replace("-", "–") if imfc_climo_ds is not None else "1981–2025"
     init_lbl = init_dt.strftime("%Y%m%d %H") + "z"
 
-    # Preload CONUS mask & static terrain slice once for ML ERO inference
+    # Preload CONUS mask, static terrain slice, and live IEM FFG (once per cycle) for ML ERO inference
     conus_mask = non_us_geoms = lon_2d = lat_2d = land_lats = land_lons = terrain_land_map = None
-    if ml_bundle is not None:
+    n_land = 0
+    ffg_ts, ffg3h_land, ffg6h_land = "MISSING", None, None
+
+    ref_ml = ml_bundle_v2 or ml_bundle_v3
+    if ref_ml is not None:
         conus_mask, non_us_geoms, lon_2d, lat_2d = get_conus_geometries(lats, lons)
         n_land = int(conus_mask.sum())
         land_lats = lat_2d[conus_mask]
         land_lons = lon_2d[conus_mask]
-        t_shape = next(iter(ml_bundle["terrain"].values())).shape
+        t_shape = next(iter(ref_ml["terrain"].values())).shape
         if t_shape != conus_mask.shape:
             print(f"Warning: terrain shape {t_shape} != IFS grid {conus_mask.shape}; skipping ML ERO.")
-            ml_bundle = None
+            ml_bundle_v2 = None
+            ml_bundle_v3 = None
         else:
-            terrain_land_map = {k: arr[conus_mask] for k, arr in ml_bundle["terrain"].items()}
+            terrain_land_map = {k: arr[conus_mask] for k, arr in ref_ml["terrain"].items()}
+
+    if ml_bundle_v3 is not None and conus_mask is not None:
+        t_ffg = time.time()
+        ffg_ts, ffg3h_land, ffg6h_land = fetch_live_ffg_0p25(
+            init_dt, lats, lons, conus_mask, smooth_sigma=ml_bundle_v3["ffg_smooth_sigma"]
+        )
+        valid_pct = float(np.isfinite(ffg3h_land).mean() * 100.0)
+        print(f"  [FFG Live] Resolved IEM 5km FFG: {ffg_ts} (valid CONUS land: {valid_pct:.1f}%) in {time.time() - t_ffg:.1f}s")
 
     prev_q24_mean_land = []
     prev_q24_150max_land = []
@@ -1100,7 +1133,7 @@ def process_ensemble_cycle(init_dt, climo_ds, imfc_climo_ds=None, ml_bundle=None
             f"{p_id}_mfc850_p90.png", current_run_dir
         )
 
-        # 5b. 850 hPa IMFC Anomaly vs ERA5 Climatology (Mean Rank, 90th Rank, Prob >90th, Prob >99th)
+        # 5b. 850 hPa IMFC Anomaly vs ERA5 Climatology
         imfc_thresh_p90 = np.zeros_like(imfc_mean, dtype=np.float32)
         imfc_rank_mean = np.zeros_like(imfc_mean, dtype=np.float32)
         imfc_rank_p90 = np.zeros_like(imfc_mean, dtype=np.float32)
@@ -1239,8 +1272,8 @@ def process_ensemble_cycle(init_dt, climo_ds, imfc_climo_ds=None, ml_bundle=None
             f"{p_id}_ffi_prob2.png", current_run_dir, plot_type="prob"
         )
 
-        # 9. LightGBM v2 Calibrated Excessive Rainfall Probability (ML ERO)
-        if ml_bundle is not None and st["tp_start"] is not None and st["tp_end"] is not None:
+        # 9. LightGBM Calibrated Excessive Rainfall Probabilities (v2 & parallel v3 +FFG)
+        if (ml_bundle_v2 is not None or ml_bundle_v3 is not None) and st["tp_start"] is not None and st["tp_end"] is not None:
             q3_mean = neigh_qpf.mean(axis=0)
             q3_std = neigh_qpf.std(axis=0)
             q3_150_max = maximum_filter(q3_mean, footprint=FOOTPRINT_150KM_2D, mode="nearest")
@@ -1331,16 +1364,36 @@ def process_ensemble_cycle(init_dt, climo_ds, imfc_climo_ds=None, ml_bundle=None
             }
             feat_dict.update(terrain_land_map)
 
-            X_day = np.column_stack([feat_dict[name] for name in ml_bundle["feature_names"]]).astype(np.float32)
-            raw_prob = np.mean([b.predict(X_day) for b in ml_bundle["boosters"]], axis=0).astype(np.float32)
-            sigma = float(ml_bundle["smooth_sigma_by_lead"].get(str(p["day_num"]), 0.0))
-            ml_prob = smooth_masked_grid(raw_prob, conus_mask, sigma)
+            # 9a. LightGBM v2 (existing production model)
+            if ml_bundle_v2 is not None:
+                X_v2 = np.column_stack([feat_dict[name] for name in ml_bundle_v2["feature_names"]]).astype(np.float32)
+                raw_prob_v2 = np.mean([b.predict(X_v2) for b in ml_bundle_v2["boosters"]], axis=0).astype(np.float32)
+                sigma_v2 = float(ml_bundle_v2["smooth_sigma_by_lead"].get(str(p["day_num"]), 0.0))
+                ml_prob_v2 = smooth_masked_grid(raw_prob_v2, conus_mask, sigma_v2)
 
-            render_ml_ero_plot(
-                ml_prob, conus_mask, non_us_geoms, lon_2d, lat_2d,
-                f"ECMWF IFS {init_lbl}: ML Excessive Rainfall Probability (LightGBM {ml_bundle['version']})",
-                sub_title, f"{p_id}_ml_ero.png", current_run_dir,
-            )
+                render_ml_ero_plot(
+                    ml_prob_v2, conus_mask, non_us_geoms, lon_2d, lat_2d,
+                    f"ECMWF IFS {init_lbl}: ML Excessive Rainfall Probability (LightGBM {ml_bundle_v2['version']})",
+                    sub_title, f"{p_id}_ml_ero.png", current_run_dir,
+                )
+
+            # 9b. LightGBM v3 (+FFG parallel evaluation model)
+            if ml_bundle_v3 is not None:
+                base_names = list(feat_dict.keys())
+                X_base = np.column_stack([feat_dict[name] for name in base_names]).astype(np.float32)
+                X_v3 = build_v3_feature_matrix(
+                    X_base, base_names, ml_bundle_v3["feature_names"], ffg3h_land, ffg6h_land
+                )
+                raw_prob_v3 = np.mean([b.predict(X_v3) for b in ml_bundle_v3["boosters"]], axis=0).astype(np.float32)
+                sigma_v3 = float(ml_bundle_v3["smooth_sigma_by_lead"].get(str(p["day_num"]), 0.0))
+                ml_prob_v3 = smooth_masked_grid(raw_prob_v3, conus_mask, sigma_v3)
+
+                sub_title_v3 = f"{sub_title} | IEM FFG: {ffg_ts}"
+                render_ml_ero_plot(
+                    ml_prob_v3, conus_mask, non_us_geoms, lon_2d, lat_2d,
+                    f"ECMWF IFS {init_lbl}: ML Excessive Rainfall Probability (LightGBM v3 +FFG)",
+                    sub_title_v3, f"{p_id}_ml_ero_v3.png", current_run_dir,
+                )
 
     del period_state
     gc.collect()
@@ -1446,6 +1499,7 @@ def update_manifest_and_html():
                 "label": r_dt.strftime("%Y-%m-%d %Hz"),
                 "init": r_dt.strftime("%Y-%m-%dT%H:00:00Z"),
                 "det_complete": bool(status.get("det_complete", False)),
+                "has_v3": (RUNS_DIR / r / "p1_ml_ero_v3.png").exists(),
                 "periods": [
                     {
                         "id": p["id"],
@@ -1468,10 +1522,16 @@ def update_manifest_and_html():
         json.dump(manifest, f, indent=2)
 
     (OUTPUT_DIR / ".nojekyll").touch()
-    build_frontend_html(OUTPUT_DIR / "index.html")
+    has_archive = (OUTPUT_DIR / "archive" / "index.html").exists()
+    build_frontend_html(OUTPUT_DIR / "index.html", has_archive=has_archive)
 
 
-def build_frontend_html(dest_path):
+def build_frontend_html(dest_path, has_archive=False):
+    archive_btn_html = (
+        '      <a class="btn btn-ml" href="archive/" style="text-decoration:none;" title="Browse 2024–2026 historical verification archive">📚 Case Archive</a>\n'
+        if has_archive else ""
+    )
+
     html = """<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -1544,6 +1604,9 @@ def build_frontend_html(dest_path):
     .btn-ml { background: #2d1640; border-color: #6b21a8; color: #f0abfc; }
     .btn-ml:hover:not(:disabled) { background: #4c1d95; color: #fff; }
     .btn-ml.active { background: #9333ea; border-color: #c084fc; color: #fff; }
+    .btn-ml-v3 { background: #1e1b4b; border-color: #4f46e5; color: #a5b4fc; }
+    .btn-ml-v3:hover:not(:disabled) { background: #3730a3; color: #fff; }
+    .btn-ml-v3.active { background: #4f46e5; border-color: #818cf8; color: #fff; }
     .btn-cwa { background: #1e293b; color: #cbd5e1; border-color: #334155; }
     .btn-cwa.active { background: #0284c7; border-color: #38bdf8; color: #fff; }
     .btn-help { background: #1e293b; color: #7dd3fc; border-color: #334155; }
@@ -1693,14 +1756,14 @@ def build_frontend_html(dest_path):
   <div class="header">
     <div class="header-titles">
       <h2>ECMWF IFS Day 1–5 Excessive Rainfall &amp; Moisture Guidance</h2>
-      <p id="subStatus">50-Member 0.25° Ensemble + LightGBM v2 ML ERO + 9 km (0.1°) Deterministic IFS</p>
+      <p id="subStatus">50-Member 0.25° Ensemble + LightGBM v2 &amp; v3 (+FFG) ML ERO + 9 km (0.1°) Deterministic IFS</p>
     </div>
     <div class="btn-group">
       <span class="group-label">View:</span>
       <button class="btn active" id="btnSingle" onclick="setLayout('single')">Single</button>
       <button class="btn" id="btnSplit" onclick="setLayout('split')">Split</button>
       <button class="btn btn-cwa" id="btnCwa" onclick="toggleCwaOverlay()" title="Overlay NWS County Warning Area borders &amp; WFO IDs (Shortcut: C)">🗺️ CWA Borders</button>
-      <button class="btn btn-help" onclick="toggleHelpModal(true)" title="View explanation of products (Shortcut: ? or H)">ℹ️ Guide</button>
+__ARCHIVE_BTN__      <button class="btn btn-help" onclick="toggleHelpModal(true)" title="View explanation of products (Shortcut: ? or H)">ℹ️ Guide</button>
     </div>
   </div>
 
@@ -1739,7 +1802,7 @@ def build_frontend_html(dest_path):
              onload="onMapLoad('Primary')" onerror="onMapError('Primary')">
         <img id="cwaPrimary" class="cwa-overlay" src="cwa_overlay.png" alt="" onerror="cwaOverlayMissing=true; syncCwaOverlays();">
       </div>
-      <div id="errPrimary" class="img-fallback">Graphic not available for this archived cycle (select a newer run).</div>
+      <div id="errPrimary" class="img-fallback">Graphic not available for this archived cycle (e.g., pre-v3 run — select a newer cycle).</div>
     </div>
 
     <div class="viewer-card" id="cardSecondary" style="display:none;">
@@ -1756,7 +1819,7 @@ def build_frontend_html(dest_path):
              onload="onMapLoad('Secondary')" onerror="onMapError('Secondary')">
         <img id="cwaSecondary" class="cwa-overlay" src="cwa_overlay.png" alt="" onerror="cwaOverlayMissing=true; syncCwaOverlays();">
       </div>
-      <div id="errSecondary" class="img-fallback">Graphic not available for this archived cycle (select a newer run).</div>
+      <div id="errSecondary" class="img-fallback">Graphic not available for this archived cycle (e.g., pre-v3 run — select a newer cycle).</div>
     </div>
   </div>
 
@@ -1768,12 +1831,12 @@ def build_frontend_html(dest_path):
       </div>
       <div class="help-grid">
         <div class="help-section">
-          <h4>🤖 ML ERO — LightGBM v2 Calibrated Excessive Rainfall Probability</h4>
+          <h4>🤖 ML ERO — LightGBM v2 &amp; v3 (+FFG) Calibrated Excessive Rainfall Probabilities</h4>
           <div class="help-item">
-            <b>Model &amp; Calibration:</b> A 5-fold time-blocked LightGBM ensemble trained on two full years (2024–2026) of ECMWF 0.25° IFS ensembles against impact-weighted WPC Unified Flood Verification System (UFVS) observations within 40 km (Flash Flood LSR = 1.00, Dual ST4&gt;FFG &amp; ARI = 0.80, Single FFG/ARI = 0.45, Flood LSR/USGS = 0.25), with lead-day-specific land-masked Gaussian smoothing.
+            <b>LightGBM v2 (Baseline):</b> A 5-fold time-blocked LightGBM ensemble trained on two full years (2024–2026, 186 cycles) of ECMWF 0.25° IFS ensembles against impact-weighted WPC Unified Flood Verification System (UFVS) observations within 40 km (Flash Flood LSR = 1.00, Dual ST4&gt;FFG &amp; ARI = 0.80, Single FFG/ARI = 0.45, Flood LSR/USGS = 0.25), with lead-day-specific land-masked Gaussian smoothing.
           </div>
           <div class="help-item">
-            <b>Predictors:</b> Combines 50-km and 150-km 3-hr &amp; 24-hr QPF statistics, multi-day prior-QPF soil preconditioning (Days 2–5), MUCAPE, 850 hPa IMFC/ICFC, ERA5 PWAT &amp; IMFC climatological percentiles/baselines, and native 0.25° ECMWF terrain elevation and relief.
+            <b>LightGBM v3 (+FFG, Parallel Evaluation):</b> Doubles training density to <b>371 cycles (every 2 days, 1,855 day-grids)</b> and adds real-time lightly smoothed (σ=0.75) <b>NWS RFC 5 km Flash Flood Guidance (3-hr &amp; 6-hr FFG)</b> from IEM along with explicit <b>QPF-to-FFG ratios</b> (<code>qpf3h/ffg3h</code>, <code>qpf24h/ffg6h</code>, and basin flashiness <code>ffg6h/ffg3h</code>)—capturing antecedent soil saturation and basin runoff sensitivity, particularly improving skill in the Southern Plains, Southeast, and Northeast. Use <b>Split View</b> to compare v2 and v3 (+FFG) side-by-side on the same run.
           </div>
           <div class="help-item">
             <b>6-Tier Probability Scale:</b> Aligned directly to operational WPC ERO risk categories with split SLGT/MDT sub-tiers: <b>5–15% (MRGL)</b>, <b>15–25% &amp; 25–40% (SLGT)</b>, <b>40–55% &amp; 55–70% (MDT)</b>, and <b>≥70% (HIGH)</b>.
@@ -1938,7 +2001,8 @@ def build_frontend_html(dest_path):
         group: 'ML ERO',
         isMl: true,
         items: [
-          { id: 'ml_ero', name: 'LightGBM v2', fullName: 'ML ERO Probability (LightGBM v2)', isMlBtn: true }
+          { id: 'ml_ero',    name: 'LightGBM v2',        fullName: 'ML ERO Probability (LightGBM v2)',      isMlBtn: true },
+          { id: 'ml_ero_v3', name: 'LightGBM v3 (+FFG)', fullName: 'ML ERO Probability (LightGBM v3 +FFG)', isMlV3Btn: true }
         ]
       },
       {
@@ -2002,7 +2066,7 @@ def build_frontend_html(dest_path):
         const hasActive = grp.items.some(it => it.id === currentProd);
         const podExtraCls = grp.isMl ? ' ml-pod' : (grp.isEnv ? ' env-pod' : (grp.isFfi ? ' ffi-pod' : ''));
         const btns = grp.items.map(it => {
-          const detCls = it.isDet ? ' btn-det' : (it.isMlBtn ? ' btn-ml' : '');
+          const detCls = it.isDet ? ' btn-det' : (it.isMlV3Btn ? ' btn-ml-v3' : (it.isMlBtn ? ' btn-ml' : ''));
           const actCls = it.id === currentProd ? ' active' : '';
           return `<button class="btn${detCls}${actCls}" data-prod="${it.id}" onclick="setProduct(this)">${it.name}</button>`;
         }).join('');
@@ -2031,7 +2095,7 @@ def build_frontend_html(dest_path):
 
         if (manifest.updated_utc) {
           document.getElementById('subStatus').textContent =
-            `50-Member 0.25° Ensemble + LightGBM v2 ML ERO + 9 km (0.1°) Deterministic IFS  |  Last Checked: ${manifest.updated_utc}`;
+            `50-Member 0.25° Ensemble + LightGBM v2 & v3 (+FFG) ML ERO + 9 km (0.1°) Deterministic IFS  |  Last Checked: ${manifest.updated_utc}`;
         }
 
         currentRunId = manifest.latest || manifest.runs[0].id;
@@ -2078,6 +2142,15 @@ def build_frontend_html(dest_path):
       populatePeriodDropdown('pane1', activeRun);
       document.getElementById('pane1Period').value = currentPeriod;
       document.getElementById('pane1Prod').value = currentProd;
+
+      // When viewing ML ERO on a cycle with v3 (+FFG), default Split View to v2 vs. v3 side-by-side
+      if (activeRun.has_v3 && (currentProd === 'ml_ero' || currentProd === 'ml_ero_v3')) {
+        document.getElementById('pane2Run').value = activeRun.id;
+        populatePeriodDropdown('pane2', activeRun);
+        document.getElementById('pane2Period').value = currentPeriod;
+        document.getElementById('pane2Prod').value = (currentProd === 'ml_ero') ? 'ml_ero_v3' : 'ml_ero';
+        return;
+      }
 
       const secondaryRun = manifest.runs.length > 1 ? manifest.runs[1] : activeRun;
       document.getElementById('pane2Run').value = secondaryRun.id;
@@ -2146,6 +2219,7 @@ def build_frontend_html(dest_path):
       if (!runObj) return;
 
       PRODUCTS.forEach(p => {
+        if (p.id === 'ml_ero_v3' && !runObj.has_v3) return;
         runObj.periods.forEach(pr => {
           const u = getImageUrl(runId, pr.id, p.id);
           if (!preloadedImages.has(u)) {
@@ -2212,11 +2286,8 @@ def build_frontend_html(dest_path):
       document.getElementById('pane2Bar').style.display = isSplit ? 'flex' : 'none';
 
       if (isSplit) {
-        document.getElementById('pane1Run').value = currentRunId;
         const activeRun = manifest.runs.find(r => r.id === currentRunId);
-        populatePeriodDropdown('pane1', activeRun);
-        document.getElementById('pane1Period').value = currentPeriod;
-        document.getElementById('pane1Prod').value = currentProd;
+        initSplitScreen(activeRun);
         updatePane1();
         updatePane2();
       } else {
@@ -2299,6 +2370,7 @@ def build_frontend_html(dest_path):
 </body>
 </html>
 """
+    html = html.replace("__ARCHIVE_BTN__", archive_btn_html)
     with open(dest_path, "w") as f:
         f.write(html)
 
@@ -2335,10 +2407,14 @@ def run_production():
             print(f"Loaded 850 hPa IMFC climatology: {imfc_path}")
         else:
             print("Warning: 850 hPa IMFC climatology NetCDF not found in data/; skipping IMFC climo plots.")
-        ml_bundle = load_ml_ero_bundle()
+        ml_bundle_v2 = load_ml_ero_bundle(ML_MODEL_DIR, label="v2")
+        ml_bundle_v3 = load_ml_ero_bundle(ML_V3_MODEL_DIR, label="v3_ffg")
         try:
             for cand_dt in pending_cycles[:MAX_NEW_ENS_RUNS_PER_JOB]:
-                process_ensemble_cycle(cand_dt, climo_ds, imfc_climo_ds=imfc_climo_ds, ml_bundle=ml_bundle)
+                process_ensemble_cycle(
+                    cand_dt, climo_ds, imfc_climo_ds=imfc_climo_ds,
+                    ml_bundle_v2=ml_bundle_v2, ml_bundle_v3=ml_bundle_v3,
+                )
         except Exception as e:
             print(f"Warning: cycle processing interrupted ({e}); will retry on next scheduled run.")
         finally:
