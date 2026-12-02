@@ -1,5 +1,5 @@
 {
-  "updated_utc": "2026-12-02 22:02 UTC",
+  "updated_utc": "2026-12-02 23:16 UTC",
   "latest": "20261202_12",
   "runs": [
     {
@@ -7,6 +7,7 @@
       "label": "2026-12-02 12z",
       "init": "2026-12-02T12:00:00Z",
       "det_complete": true,
+      "has_v3": true,
       "periods": [
         {
           "id": "p1",
@@ -45,6 +46,7 @@
       "label": "2026-12-02 06z",
       "init": "2026-12-02T06:00:00Z",
       "det_complete": true,
+      "has_v3": false,
       "periods": [
         {
           "id": "p1",
@@ -83,6 +85,7 @@
       "label": "2026-12-02 00z",
       "init": "2026-12-02T00:00:00Z",
       "det_complete": true,
+      "has_v3": false,
       "periods": [
         {
           "id": "p1",
@@ -121,6 +124,7 @@
       "label": "2026-12-01 18z",
       "init": "2026-12-01T18:00:00Z",
       "det_complete": true,
+      "has_v3": false,
       "periods": [
         {
           "id": "p1",
@@ -159,6 +163,7 @@
       "label": "2026-12-01 12z",
       "init": "2026-12-01T12:00:00Z",
       "det_complete": true,
+      "has_v3": false,
       "periods": [
         {
           "id": "p1",
@@ -197,6 +202,7 @@
       "label": "2026-12-01 06z",
       "init": "2026-12-01T06:00:00Z",
       "det_complete": true,
+      "has_v3": false,
       "periods": [
         {
           "id": "p1",
@@ -235,6 +241,7 @@
       "label": "2026-12-01 00z",
       "init": "2026-12-01T00:00:00Z",
       "det_complete": true,
+      "has_v3": false,
       "periods": [
         {
           "id": "p1",
@@ -273,6 +280,7 @@
       "label": "2026-11-30 18z",
       "init": "2026-11-30T18:00:00Z",
       "det_complete": true,
+      "has_v3": false,
       "periods": [
         {
           "id": "p1",
@@ -311,6 +319,7 @@
       "label": "2026-11-30 12z",
       "init": "2026-11-30T12:00:00Z",
       "det_complete": true,
+      "has_v3": false,
       "periods": [
         {
           "id": "p1",
@@ -349,6 +358,7 @@
       "label": "2026-11-30 06z",
       "init": "2026-11-30T06:00:00Z",
       "det_complete": true,
+      "has_v3": false,
       "periods": [
         {
           "id": "p1",

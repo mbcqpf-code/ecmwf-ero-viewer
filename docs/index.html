@@ -70,6 +70,9 @@
     .btn-ml { background: #2d1640; border-color: #6b21a8; color: #f0abfc; }
     .btn-ml:hover:not(:disabled) { background: #4c1d95; color: #fff; }
     .btn-ml.active { background: #9333ea; border-color: #c084fc; color: #fff; }
+    .btn-ml-v3 { background: #1e1b4b; border-color: #4f46e5; color: #a5b4fc; }
+    .btn-ml-v3:hover:not(:disabled) { background: #3730a3; color: #fff; }
+    .btn-ml-v3.active { background: #4f46e5; border-color: #818cf8; color: #fff; }
     .btn-cwa { background: #1e293b; color: #cbd5e1; border-color: #334155; }
     .btn-cwa.active { background: #0284c7; border-color: #38bdf8; color: #fff; }
     .btn-help { background: #1e293b; color: #7dd3fc; border-color: #334155; }
@@ -219,13 +222,14 @@
   <div class="header">
     <div class="header-titles">
       <h2>ECMWF IFS Day 1–5 Excessive Rainfall &amp; Moisture Guidance</h2>
-      <p id="subStatus">50-Member 0.25° Ensemble + LightGBM v2 ML ERO + 9 km (0.1°) Deterministic IFS</p>
+      <p id="subStatus">50-Member 0.25° Ensemble + LightGBM v2 &amp; v3 (+FFG) ML ERO + 9 km (0.1°) Deterministic IFS</p>
     </div>
     <div class="btn-group">
       <span class="group-label">View:</span>
       <button class="btn active" id="btnSingle" onclick="setLayout('single')">Single</button>
       <button class="btn" id="btnSplit" onclick="setLayout('split')">Split</button>
       <button class="btn btn-cwa" id="btnCwa" onclick="toggleCwaOverlay()" title="Overlay NWS County Warning Area borders &amp; WFO IDs (Shortcut: C)">🗺️ CWA Borders</button>
+      <a class="btn btn-ml" href="archive/" style="text-decoration:none;" title="Browse 2024–2026 historical verification archive">📚 Case Archive</a>
       <button class="btn btn-help" onclick="toggleHelpModal(true)" title="View explanation of products (Shortcut: ? or H)">ℹ️ Guide</button>
     </div>
   </div>
@@ -265,7 +269,7 @@
              onload="onMapLoad('Primary')" onerror="onMapError('Primary')">
         <img id="cwaPrimary" class="cwa-overlay" src="cwa_overlay.png" alt="" onerror="cwaOverlayMissing=true; syncCwaOverlays();">
       </div>
-      <div id="errPrimary" class="img-fallback">Graphic not available for this archived cycle (select a newer run).</div>
+      <div id="errPrimary" class="img-fallback">Graphic not available for this archived cycle (e.g., pre-v3 run — select a newer cycle).</div>
     </div>
 
     <div class="viewer-card" id="cardSecondary" style="display:none;">
@@ -282,7 +286,7 @@
              onload="onMapLoad('Secondary')" onerror="onMapError('Secondary')">
         <img id="cwaSecondary" class="cwa-overlay" src="cwa_overlay.png" alt="" onerror="cwaOverlayMissing=true; syncCwaOverlays();">
       </div>
-      <div id="errSecondary" class="img-fallback">Graphic not available for this archived cycle (select a newer run).</div>
+      <div id="errSecondary" class="img-fallback">Graphic not available for this archived cycle (e.g., pre-v3 run — select a newer cycle).</div>
     </div>
   </div>
 
@@ -294,12 +298,12 @@
       </div>
       <div class="help-grid">
         <div class="help-section">
-          <h4>🤖 ML ERO — LightGBM v2 Calibrated Excessive Rainfall Probability</h4>
+          <h4>🤖 ML ERO — LightGBM v2 &amp; v3 (+FFG) Calibrated Excessive Rainfall Probabilities</h4>
           <div class="help-item">
-            <b>Model &amp; Calibration:</b> A 5-fold time-blocked LightGBM ensemble trained on two full years (2024–2026) of ECMWF 0.25° IFS ensembles against impact-weighted WPC Unified Flood Verification System (UFVS) observations within 40 km (Flash Flood LSR = 1.00, Dual ST4&gt;FFG &amp; ARI = 0.80, Single FFG/ARI = 0.45, Flood LSR/USGS = 0.25), with lead-day-specific land-masked Gaussian smoothing.
+            <b>LightGBM v2 (Baseline):</b> A 5-fold time-blocked LightGBM ensemble trained on two full years (2024–2026, 186 cycles) of ECMWF 0.25° IFS ensembles against impact-weighted WPC Unified Flood Verification System (UFVS) observations within 40 km (Flash Flood LSR = 1.00, Dual ST4&gt;FFG &amp; ARI = 0.80, Single FFG/ARI = 0.45, Flood LSR/USGS = 0.25), with lead-day-specific land-masked Gaussian smoothing.
           </div>
           <div class="help-item">
-            <b>Predictors:</b> Combines 50-km and 150-km 3-hr &amp; 24-hr QPF statistics, multi-day prior-QPF soil preconditioning (Days 2–5), MUCAPE, 850 hPa IMFC/ICFC, ERA5 PWAT &amp; IMFC climatological percentiles/baselines, and native 0.25° ECMWF terrain elevation and relief.
+            <b>LightGBM v3 (+FFG, Parallel Evaluation):</b> Doubles training density to <b>371 cycles (every 2 days, 1,855 day-grids)</b> and adds real-time lightly smoothed (σ=0.75) <b>NWS RFC 5 km Flash Flood Guidance (3-hr &amp; 6-hr FFG)</b> from IEM along with explicit <b>QPF-to-FFG ratios</b> (<code>qpf3h/ffg3h</code>, <code>qpf24h/ffg6h</code>, and basin flashiness <code>ffg6h/ffg3h</code>)—capturing antecedent soil saturation and basin runoff sensitivity, particularly improving skill in the Southern Plains, Southeast, and Northeast. Use <b>Split View</b> to compare v2 and v3 (+FFG) side-by-side on the same run.
           </div>
           <div class="help-item">
             <b>6-Tier Probability Scale:</b> Aligned directly to operational WPC ERO risk categories with split SLGT/MDT sub-tiers: <b>5–15% (MRGL)</b>, <b>15–25% &amp; 25–40% (SLGT)</b>, <b>40–55% &amp; 55–70% (MDT)</b>, and <b>≥70% (HIGH)</b>.
@@ -464,7 +468,8 @@
         group: 'ML ERO',
         isMl: true,
         items: [
-          { id: 'ml_ero', name: 'LightGBM v2', fullName: 'ML ERO Probability (LightGBM v2)', isMlBtn: true }
+          { id: 'ml_ero',    name: 'LightGBM v2',        fullName: 'ML ERO Probability (LightGBM v2)',      isMlBtn: true },
+          { id: 'ml_ero_v3', name: 'LightGBM v3 (+FFG)', fullName: 'ML ERO Probability (LightGBM v3 +FFG)', isMlV3Btn: true }
         ]
       },
       {
@@ -528,7 +533,7 @@
         const hasActive = grp.items.some(it => it.id === currentProd);
         const podExtraCls = grp.isMl ? ' ml-pod' : (grp.isEnv ? ' env-pod' : (grp.isFfi ? ' ffi-pod' : ''));
         const btns = grp.items.map(it => {
-          const detCls = it.isDet ? ' btn-det' : (it.isMlBtn ? ' btn-ml' : '');
+          const detCls = it.isDet ? ' btn-det' : (it.isMlV3Btn ? ' btn-ml-v3' : (it.isMlBtn ? ' btn-ml' : ''));
           const actCls = it.id === currentProd ? ' active' : '';
           return `<button class="btn${detCls}${actCls}" data-prod="${it.id}" onclick="setProduct(this)">${it.name}</button>`;
         }).join('');
@@ -557,7 +562,7 @@
 
         if (manifest.updated_utc) {
           document.getElementById('subStatus').textContent =
-            `50-Member 0.25° Ensemble + LightGBM v2 ML ERO + 9 km (0.1°) Deterministic IFS  |  Last Checked: ${manifest.updated_utc}`;
+            `50-Member 0.25° Ensemble + LightGBM v2 & v3 (+FFG) ML ERO + 9 km (0.1°) Deterministic IFS  |  Last Checked: ${manifest.updated_utc}`;
         }
 
         currentRunId = manifest.latest || manifest.runs[0].id;
@@ -604,6 +609,15 @@
       populatePeriodDropdown('pane1', activeRun);
       document.getElementById('pane1Period').value = currentPeriod;
       document.getElementById('pane1Prod').value = currentProd;
+
+      // When viewing ML ERO on a cycle with v3 (+FFG), default Split View to v2 vs. v3 side-by-side
+      if (activeRun.has_v3 && (currentProd === 'ml_ero' || currentProd === 'ml_ero_v3')) {
+        document.getElementById('pane2Run').value = activeRun.id;
+        populatePeriodDropdown('pane2', activeRun);
+        document.getElementById('pane2Period').value = currentPeriod;
+        document.getElementById('pane2Prod').value = (currentProd === 'ml_ero') ? 'ml_ero_v3' : 'ml_ero';
+        return;
+      }
 
       const secondaryRun = manifest.runs.length > 1 ? manifest.runs[1] : activeRun;
       document.getElementById('pane2Run').value = secondaryRun.id;
@@ -672,6 +686,7 @@
       if (!runObj) return;
 
       PRODUCTS.forEach(p => {
+        if (p.id === 'ml_ero_v3' && !runObj.has_v3) return;
         runObj.periods.forEach(pr => {
           const u = getImageUrl(runId, pr.id, p.id);
           if (!preloadedImages.has(u)) {
@@ -738,11 +753,8 @@
       document.getElementById('pane2Bar').style.display = isSplit ? 'flex' : 'none';
 
       if (isSplit) {
-        document.getElementById('pane1Run').value = currentRunId;
         const activeRun = manifest.runs.find(r => r.id === currentRunId);
-        populatePeriodDropdown('pane1', activeRun);
-        document.getElementById('pane1Period').value = currentPeriod;
-        document.getElementById('pane1Prod').value = currentProd;
+        initSplitScreen(activeRun);
         updatePane1();
         updatePane2();
       } else {
