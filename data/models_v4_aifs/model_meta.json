@@ -1,0 +1,58 @@
+{
+  "version": "v4_aifs",
+  "nudger_type": "init_score_logit",
+  "base_model": "v3_ffg",
+  "n_cycles": 255,
+  "n_grids": 1275,
+  "n_aifs_members": 20,
+  "feature_names": [
+    "aifs_ens_qpf6h_mean",
+    "aifs_ens_qpf6h_p90",
+    "aifs_ens_qpf6h_std",
+    "aifs_ens_qpf6h_prob_050",
+    "aifs_ens_qpf6h_prob_100",
+    "aifs_ens_qpf6h_150km_max",
+    "aifs_ens_qpf24h_mean",
+    "aifs_ens_qpf24h_p90",
+    "aifs_ens_qpf24h_150km_max",
+    "aifs_sng_qpf24h_50km",
+    "aifs_minus_ifs_qpf24h",
+    "aifs_to_ifs_qpf24h_mean",
+    "aifs_to_ifs_qpf24h_p90",
+    "aifs_sng_to_ifs_qpf24h",
+    "aifs_axis_focus_24h",
+    "aifs_qpf6h_x_logcape_p90",
+    "aifs_qpf24h_x_logcape_mean",
+    "aifs_qpf6h_x_ffei",
+    "aifs_qpf6h_to_ffg6h",
+    "aifs_qpf24h_to_ffg6h",
+    "v3_raw_logit",
+    "lead_day",
+    "ifs_qpf24h_mean",
+    "ffei_approx",
+    "ifs_cape_p90"
+  ],
+  "fold_models": [
+    "lgb_ero_v4_aifs_fold0.txt",
+    "lgb_ero_v4_aifs_fold1.txt",
+    "lgb_ero_v4_aifs_fold2.txt",
+    "lgb_ero_v4_aifs_fold3.txt",
+    "lgb_ero_v4_aifs_fold4.txt"
+  ],
+  "best_iterations": [
+    76,
+    230,
+    26,
+    73,
+    333
+  ],
+  "smooth_sigma_by_lead": {
+    "1": 1.0,
+    "2": 1.0,
+    "3": 1.0,
+    "4": 1.0,
+    "5": 1.2
+  },
+  "oof_bss_v3_sm_matched": 0.13524,
+  "oof_bss_v4_sm_matched": 0.15585
+}
