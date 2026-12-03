@@ -73,6 +73,9 @@
     .btn-ml-v3 { background: #1e1b4b; border-color: #4f46e5; color: #a5b4fc; }
     .btn-ml-v3:hover:not(:disabled) { background: #3730a3; color: #fff; }
     .btn-ml-v3.active { background: #4f46e5; border-color: #818cf8; color: #fff; }
+    .btn-ml-v4 { background: #3b0764; border-color: #9333ea; color: #e9d5ff; }
+    .btn-ml-v4:hover:not(:disabled) { background: #6b21a8; color: #fff; }
+    .btn-ml-v4.active { background: #7c3aed; border-color: #c4b5fd; color: #fff; box-shadow: 0 0 8px rgba(124, 58, 237, 0.45); }
     .btn-cwa { background: #1e293b; color: #cbd5e1; border-color: #334155; }
     .btn-cwa.active { background: #0284c7; border-color: #38bdf8; color: #fff; }
     .btn-help { background: #1e293b; color: #7dd3fc; border-color: #334155; }
@@ -222,7 +225,7 @@
   <div class="header">
     <div class="header-titles">
       <h2>ECMWF IFS Day 1–5 Excessive Rainfall &amp; Moisture Guidance</h2>
-      <p id="subStatus">50-Member 0.25° Ensemble + LightGBM v2 &amp; v3 (+FFG) ML ERO + 9 km (0.1°) Deterministic IFS</p>
+      <p id="subStatus">50-Member 0.25° IFS + LightGBM ML ERO (v4 +AIFS / v3 +FFG / v2) + 9 km (0.1°) Deterministic IFS</p>
     </div>
     <div class="btn-group">
       <span class="group-label">View:</span>
@@ -269,7 +272,7 @@
              onload="onMapLoad('Primary')" onerror="onMapError('Primary')">
         <img id="cwaPrimary" class="cwa-overlay" src="cwa_overlay.png" alt="" onerror="cwaOverlayMissing=true; syncCwaOverlays();">
       </div>
-      <div id="errPrimary" class="img-fallback">Graphic not available for this archived cycle (e.g., pre-v3 run — select a newer cycle).</div>
+      <div id="errPrimary" class="img-fallback">Graphic not available for this archived cycle (e.g., pre-v3/v4 run — select a newer cycle).</div>
     </div>
 
     <div class="viewer-card" id="cardSecondary" style="display:none;">
@@ -286,7 +289,7 @@
              onload="onMapLoad('Secondary')" onerror="onMapError('Secondary')">
         <img id="cwaSecondary" class="cwa-overlay" src="cwa_overlay.png" alt="" onerror="cwaOverlayMissing=true; syncCwaOverlays();">
       </div>
-      <div id="errSecondary" class="img-fallback">Graphic not available for this archived cycle (e.g., pre-v3 run — select a newer cycle).</div>
+      <div id="errSecondary" class="img-fallback">Graphic not available for this archived cycle (e.g., pre-v3/v4 run — select a newer cycle).</div>
     </div>
   </div>
 
@@ -298,12 +301,15 @@
       </div>
       <div class="help-grid">
         <div class="help-section">
-          <h4>🤖 ML ERO — LightGBM v2 &amp; v3 (+FFG) Calibrated Excessive Rainfall Probabilities</h4>
+          <h4>🤖 ML ERO — LightGBM v4 (+AIFS), v3 (+FFG), &amp; v2 Calibrated Probabilities</h4>
           <div class="help-item">
-            <b>LightGBM v2 (Baseline):</b> A 5-fold time-blocked LightGBM ensemble trained on two full years (2024–2026, 186 cycles) of ECMWF 0.25° IFS ensembles against impact-weighted WPC Unified Flood Verification System (UFVS) observations within 40 km (Flash Flood LSR = 1.00, Dual ST4&gt;FFG &amp; ARI = 0.80, Single FFG/ARI = 0.45, Flood LSR/USGS = 0.25), with lead-day-specific land-masked Gaussian smoothing.
+            <b>LightGBM v4 (+AIFS, Default):</b> Uses a shallow, regularized 2nd-stage residual nudger (<code>logit(v4) = logit(v3_raw) + Δ_AIFS</code>) driven by real-time <b>ECMWF AIFS Single + AIFS-ENS 6-hr/24-hr QPF</b>, AIFS-to-IFS axis-disagreement ratios, FFG ratios, and QPF-free environmental context (<code>FFEI</code> &amp; <code>MUCAPE</code>). Preserves v3's 2-year physics + FFG backbone while shifting heavy-rain axes toward AIFS consensus—delivering roughly +24 hours of lead-time skill gain across all 7 CONUS regions.
           </div>
           <div class="help-item">
-            <b>LightGBM v3 (+FFG, Parallel Evaluation):</b> Doubles training density to <b>371 cycles (every 2 days, 1,855 day-grids)</b> and adds real-time lightly smoothed (σ=0.75) <b>NWS RFC 5 km Flash Flood Guidance (3-hr &amp; 6-hr FFG)</b> from IEM along with explicit <b>QPF-to-FFG ratios</b> (<code>qpf3h/ffg3h</code>, <code>qpf24h/ffg6h</code>, and basin flashiness <code>ffg6h/ffg3h</code>)—capturing antecedent soil saturation and basin runoff sensitivity, particularly improving skill in the Southern Plains, Southeast, and Northeast. Use <b>Split View</b> to compare v2 and v3 (+FFG) side-by-side on the same run.
+            <b>LightGBM v3 (+FFG):</b> Trained on <b>371 cycles (every 2 days, 1,855 day-grids, 2024–2026)</b> with lightly smoothed (σ=0.75) live <b>NWS RFC 5 km Flash Flood Guidance (3-hr &amp; 6-hr FFG)</b> from IEM and explicit QPF-to-FFG ratios to capture antecedent soil saturation and basin runoff sensitivity.
+          </div>
+          <div class="help-item">
+            <b>LightGBM v2 (Baseline):</b> Original 186-cycle 5-fold time-blocked IFS-only ensemble trained against impact-weighted WPC Unified Flood Verification System (UFVS) observations within 40 km (Flash Flood LSR = 1.00, Dual ST4&gt;FFG &amp; ARI = 0.80, Single FFG/ARI = 0.45, Flood LSR/USGS = 0.25). Use <b>Split View</b> (<code>S</code>) to compare v4, v3, and v2 side-by-side on the same cycle.
           </div>
           <div class="help-item">
             <b>6-Tier Probability Scale:</b> Aligned directly to operational WPC ERO risk categories with split SLGT/MDT sub-tiers: <b>5–15% (MRGL)</b>, <b>15–25% &amp; 25–40% (SLGT)</b>, <b>40–55% &amp; 55–70% (MDT)</b>, and <b>≥70% (HIGH)</b>.
@@ -333,50 +339,34 @@
         <div class="help-section">
           <h4>🔥 850 hPa CAPE Flux Convergence &amp; Transport</h4>
           <div class="help-item">
-            <b>Mean &amp; 90th Pct:</b> Time-integrated positive 850 hPa CAPE Flux Convergence (<code>-∇·(MUCAPE × V850)</code>, in kJ/kg) over 24 hours, overlaid with 24-hour vector-mean instability transport arrows (<code>MUCAPE × V850</code>). Isolates zones where low-level flow advects upstream instability into a lifting boundary while filtering out stable-to-unstable gradients.
+            <b>Mean &amp; 90th Pct:</b> Time-integrated positive 850 hPa CAPE Flux Convergence (<code>-∇·(MUCAPE × V850)</code>, in kJ/kg) over 24 hours, overlaid with 24-hour vector-mean instability transport arrows (<code>MUCAPE × V850</code>).
           </div>
         </div>
 
         <div class="help-section">
           <h4>🌬️ 850 hPa Moisture Flux Convergence (Raw &amp; ERA5 1981–2025 Climatology)</h4>
           <div class="help-item">
-            <b>850 MFC — Mean &amp; 90th Pct:</b> Time-integrated positive 850 hPa Moisture Flux Convergence (g/kg) over 24 hours, overlaid with 24-hour vector-mean moisture transport (qV) arrows and magenta contours where ≥30% / ≥60% of members sustain strong convergent transport (|qV| ≥ 150 g/kg·m/s and MFC ≥ 0.5 g/kg/hr) for ≥9 hours—highlighting anchored LLJ noses favorable for training/backbuilding.
+            <b>850 MFC — Mean &amp; 90th Pct:</b> Time-integrated positive 850 hPa Moisture Flux Convergence (g/kg) over 24 hours, overlaid with 24-hour vector-mean moisture transport (qV) arrows and magenta persistence contours (≥30% / ≥60% of members sustaining |qV| ≥ 150 g/kg·m/s and MFC ≥ 0.5 g/kg/hr for ≥9 hours).
           </div>
           <div class="help-item">
-            <b>850 MFC Climo — Mean Rank &amp; 90th Rank:</b> Exact historical percentile rank (75th–100th) of the 24-hr integrated 850 hPa MFC compared against 45 years (1981–2025) of 3-hourly ERA5 12Z–12Z IMFC within a 15-day moving calendar window—automatically normalizing regional, seasonal, and persistent terrain convergence biases.
-          </div>
-          <div class="help-item">
-            <b>850 MFC Climo — Prob &gt;90th &amp; Prob &gt;99th:</b> Percentage of ensemble members exceeding the local climatological 90th or 99th percentile 24-hr integrated 850 hPa MFC threshold.
+            <b>850 MFC Climo:</b> Exact historical percentile rank (75th–100th) and exceedance probabilities (&gt;90th / &gt;99th) versus 45 years (1981–2025) of 3-hourly ERA5 12Z–12Z IMFC.
           </div>
         </div>
 
         <div class="help-section">
           <h4>💧 PWAT (Raw Inches &amp; ERA5 1950–2025 Climatological Percentiles)</h4>
           <div class="help-item">
-            <b>PWAT (in) — Mean &amp; 90th Pct:</b> Ensemble mean and 90th percentile 24-hour maximum Precipitable Water (inches).
-          </div>
-          <div class="help-item">
-            <b>PWAT Climo — Mean Rank &amp; 90th Rank:</b> Exact historical percentile rank (75th–100th) of the forecast PW plume compared against 76 years (1950–2025) of ERA5 daily max PW within a 15-day moving calendar window.
-          </div>
-          <div class="help-item">
-            <b>PWAT Climo — Prob &gt;90th &amp; Prob &gt;99th:</b> Percentage of ensemble members exceeding the local climatological 90th or 99th percentile PW threshold.
+            <b>PWAT &amp; PWAT Climo:</b> Ensemble mean and 90th percentile 24-hour maximum PWAT (inches), plus exact historical percentile rank and exceedance probabilities versus 76 years (1950–2025) of ERA5.
           </div>
         </div>
 
         <div class="help-section">
-          <h4>🌿 Env Composite (Pure Environmental Index — FFEI, No QPF)</h4>
+          <h4>🌿 Env Composite (FFEI, No QPF) &amp; 🎯 FF Composite (FFI, With QPF)</h4>
           <div class="help-item">
-            <b>What It Measures:</b> A QPF-independent, convective-weighted 24-hr (12Z–12Z) environmental composite computed member-by-member from raw PWAT, ERA5 PWAT anomaly, 24-hr integrated 850 hPa Moisture Flux Convergence (+ persistence), and heavily weighted 24-hr integrated 850 hPa CAPE Flux Convergence. Suppresses stable/cold-side rain to isolate convective inflow corridors even where parameterized model QPF under-performs.
+            <b>Env Composite (FFEI):</b> QPF-independent convective-weighted environmental index combining PWAT, ERA5 PWAT anomaly, 850 hPa IMFC (+ persistence), and 850 hPa CAPE Flux Convergence.
           </div>
           <div class="help-item">
-            <b>Value Scale (General Guidance):</b> <b>&lt; 0.50</b> = marginal/isolated ingredients; <b>0.50–1.00</b> = developing or localized overlap; <b>1.00–2.00</b> = notable multi-ingredient overlap; <b>2.00–3.00</b> = high-end overlap typical of organized training/LLJ MCS setups; <b>≥ 3.00</b> = extreme environmental alignment.
-          </div>
-        </div>
-
-        <div class="help-section">
-          <h4>🎯 FF Composite (Full Flash Flood Ingredient Index — FFI, With QPF)</h4>
-          <div class="help-item">
-            <b>What It Measures:</b> Blends normalized environmental ingredients (60% weight: PWAT rarity/depth, MUCAPE, and 24-hr integrated 850 hPa moisture convergence + persistence) with 50-km 3-hr QPF (40% weight) across each 24-hr (12Z–12Z) window. Uses the same <b>0.50 / 1.00 / 2.00 / 3.00+</b> severity scale as the Env Composite.
+            <b>FF Composite (FFI):</b> Blends normalized environmental ingredients (60%) with 50-km 3-hr QPF (40%). On both indices: <b>1.0–2.0</b> = notable overlap; <b>2.0–3.0</b> = high-end setup; <b>≥3.0</b> = extreme alignment.
           </div>
         </div>
       </div>
@@ -390,7 +380,7 @@
   <script>
     let manifest = { runs: [] };
     let currentRunId = '';
-    let currentProd = 'ml_ero';
+    let currentProd = 'ml_ero_v4';
     let currentPeriod = 'p1';
     let currentValidEnd = '';
     let layoutMode = 'single';
@@ -463,13 +453,14 @@
         ]
       },
 
-      // ROW 3: ML ERO & Composites
+      // ROW 3: ML ERO (v4 default + v3 + v2 in parallel) & Composites
       {
         group: 'ML ERO',
         isMl: true,
         items: [
-          { id: 'ml_ero',    name: 'LightGBM v2',        fullName: 'ML ERO Probability (LightGBM v2)',      isMlBtn: true },
-          { id: 'ml_ero_v3', name: 'LightGBM v3 (+FFG)', fullName: 'ML ERO Probability (LightGBM v3 +FFG)', isMlV3Btn: true }
+          { id: 'ml_ero_v4', name: 'v4 (+AIFS)', fullName: 'ML ERO Probability (LightGBM v4 +FFG +AIFS)', isMlV4Btn: true },
+          { id: 'ml_ero_v3', name: 'v3 (+FFG)',  fullName: 'ML ERO Probability (LightGBM v3 +FFG)',       isMlV3Btn: true },
+          { id: 'ml_ero',    name: 'v2',         fullName: 'ML ERO Probability (LightGBM v2)',            isMlBtn: true }
         ]
       },
       {
@@ -533,9 +524,11 @@
         const hasActive = grp.items.some(it => it.id === currentProd);
         const podExtraCls = grp.isMl ? ' ml-pod' : (grp.isEnv ? ' env-pod' : (grp.isFfi ? ' ffi-pod' : ''));
         const btns = grp.items.map(it => {
-          const detCls = it.isDet ? ' btn-det' : (it.isMlV3Btn ? ' btn-ml-v3' : (it.isMlBtn ? ' btn-ml' : ''));
+          const extraCls = it.isDet
+            ? ' btn-det'
+            : (it.isMlV4Btn ? ' btn-ml-v4' : (it.isMlV3Btn ? ' btn-ml-v3' : (it.isMlBtn ? ' btn-ml' : '')));
           const actCls = it.id === currentProd ? ' active' : '';
-          return `<button class="btn${detCls}${actCls}" data-prod="${it.id}" onclick="setProduct(this)">${it.name}</button>`;
+          return `<button class="btn${extraCls}${actCls}" data-prod="${it.id}" onclick="setProduct(this)">${it.name}</button>`;
         }).join('');
         const rowBreak = grp.breakAfter ? '<div class="pod-row-break"></div>' : '';
         return `<div class="prod-pod${podExtraCls}${hasActive ? ' active-pod' : ''}" data-pod="${gIdx}">
@@ -562,11 +555,21 @@
 
         if (manifest.updated_utc) {
           document.getElementById('subStatus').textContent =
-            `50-Member 0.25° Ensemble + LightGBM v2 & v3 (+FFG) ML ERO + 9 km (0.1°) Deterministic IFS  |  Last Checked: ${manifest.updated_utc}`;
+            `50-Member 0.25° IFS + LightGBM ML ERO (v4 +AIFS / v3 +FFG / v2) + 9 km (0.1°) Deterministic IFS  |  Last Checked: ${manifest.updated_utc}`;
         }
 
         currentRunId = manifest.latest || manifest.runs[0].id;
         const activeRun = manifest.runs.find(r => r.id === currentRunId) || manifest.runs[0];
+
+        // Default landing to v4 (+AIFS), gracefully falling back to v3 or v2 on pre-v4 runs
+        if (activeRun.has_v4) {
+          currentProd = 'ml_ero_v4';
+        } else if (activeRun.has_v3) {
+          currentProd = 'ml_ero_v3';
+        } else {
+          currentProd = 'ml_ero';
+        }
+        renderProductPods();
 
         if (activeRun.periods.length > 0) {
           currentPeriod = activeRun.periods[0].id;
@@ -610,13 +613,24 @@
       document.getElementById('pane1Period').value = currentPeriod;
       document.getElementById('pane1Prod').value = currentProd;
 
-      // When viewing ML ERO on a cycle with v3 (+FFG), default Split View to v2 vs. v3 side-by-side
-      if (activeRun.has_v3 && (currentProd === 'ml_ero' || currentProd === 'ml_ero_v3')) {
-        document.getElementById('pane2Run').value = activeRun.id;
-        populatePeriodDropdown('pane2', activeRun);
-        document.getElementById('pane2Period').value = currentPeriod;
-        document.getElementById('pane2Prod').value = (currentProd === 'ml_ero') ? 'ml_ero_v3' : 'ml_ero';
-        return;
+      // Smart side-by-side comparison when viewing ML ERO products on the same run
+      const isMlProd = (currentProd === 'ml_ero_v4' || currentProd === 'ml_ero_v3' || currentProd === 'ml_ero');
+      if (isMlProd && (activeRun.has_v4 || activeRun.has_v3)) {
+        let peerProd = null;
+        if (currentProd === 'ml_ero_v4' && activeRun.has_v3) {
+          peerProd = 'ml_ero_v3';
+        } else if (currentProd === 'ml_ero_v3' && activeRun.has_v4) {
+          peerProd = 'ml_ero_v4';
+        } else if (currentProd === 'ml_ero') {
+          peerProd = activeRun.has_v4 ? 'ml_ero_v4' : (activeRun.has_v3 ? 'ml_ero_v3' : null);
+        }
+        if (peerProd) {
+          document.getElementById('pane2Run').value = activeRun.id;
+          populatePeriodDropdown('pane2', activeRun);
+          document.getElementById('pane2Period').value = currentPeriod;
+          document.getElementById('pane2Prod').value = peerProd;
+          return;
+        }
       }
 
       const secondaryRun = manifest.runs.length > 1 ? manifest.runs[1] : activeRun;
@@ -687,6 +701,7 @@
 
       PRODUCTS.forEach(p => {
         if (p.id === 'ml_ero_v3' && !runObj.has_v3) return;
+        if (p.id === 'ml_ero_v4' && !runObj.has_v4) return;
         runObj.periods.forEach(pr => {
           const u = getImageUrl(runId, pr.id, p.id);
           if (!preloadedImages.has(u)) {
