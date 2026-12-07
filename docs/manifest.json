@@ -1,7 +1,47 @@
 {
-  "updated_utc": "2026-12-07 02:31 UTC",
-  "latest": "20261206_18",
+  "updated_utc": "2026-12-07 08:05 UTC",
+  "latest": "20261207_00",
   "runs": [
+    {
+      "id": "20261207_00",
+      "label": "2026-12-07 00z",
+      "init": "2026-12-07T00:00:00Z",
+      "det_complete": false,
+      "has_v3": true,
+      "has_v4": true,
+      "periods": [
+        {
+          "id": "p1",
+          "name": "Ending 12Z Tue 12/08",
+          "valid_start": "2026-12-07T12:00:00Z",
+          "valid_end": "2026-12-08T12:00:00Z"
+        },
+        {
+          "id": "p2",
+          "name": "Ending 12Z Wed 12/09",
+          "valid_start": "2026-12-08T12:00:00Z",
+          "valid_end": "2026-12-09T12:00:00Z"
+        },
+        {
+          "id": "p3",
+          "name": "Ending 12Z Thu 12/10",
+          "valid_start": "2026-12-09T12:00:00Z",
+          "valid_end": "2026-12-10T12:00:00Z"
+        },
+        {
+          "id": "p4",
+          "name": "Ending 12Z Fri 12/11",
+          "valid_start": "2026-12-10T12:00:00Z",
+          "valid_end": "2026-12-11T12:00:00Z"
+        },
+        {
+          "id": "p5",
+          "name": "Ending 12Z Sat 12/12",
+          "valid_start": "2026-12-11T12:00:00Z",
+          "valid_end": "2026-12-12T12:00:00Z"
+        }
+      ]
+    },
     {
       "id": "20261206_18",
       "label": "2026-12-06 18z",
@@ -326,46 +366,6 @@
       "id": "20261204_18",
       "label": "2026-12-04 18z",
       "init": "2026-12-04T18:00:00Z",
-      "det_complete": true,
-      "has_v3": true,
-      "has_v4": true,
-      "periods": [
-        {
-          "id": "p1",
-          "name": "Ending 12Z Sun 12/06",
-          "valid_start": "2026-12-05T12:00:00Z",
-          "valid_end": "2026-12-06T12:00:00Z"
-        },
-        {
-          "id": "p2",
-          "name": "Ending 12Z Mon 12/07",
-          "valid_start": "2026-12-06T12:00:00Z",
-          "valid_end": "2026-12-07T12:00:00Z"
-        },
-        {
-          "id": "p3",
-          "name": "Ending 12Z Tue 12/08",
-          "valid_start": "2026-12-07T12:00:00Z",
-          "valid_end": "2026-12-08T12:00:00Z"
-        },
-        {
-          "id": "p4",
-          "name": "Ending 12Z Wed 12/09",
-          "valid_start": "2026-12-08T12:00:00Z",
-          "valid_end": "2026-12-09T12:00:00Z"
-        },
-        {
-          "id": "p5",
-          "name": "Ending 12Z Thu 12/10",
-          "valid_start": "2026-12-09T12:00:00Z",
-          "valid_end": "2026-12-10T12:00:00Z"
-        }
-      ]
-    },
-    {
-      "id": "20261204_12",
-      "label": "2026-12-04 12z",
-      "init": "2026-12-04T12:00:00Z",
       "det_complete": true,
       "has_v3": true,
       "has_v4": true,
