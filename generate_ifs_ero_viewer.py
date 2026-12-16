@@ -11,6 +11,7 @@ from pathlib import Path
 import matplotlib
 matplotlib.use('Agg')
 import matplotlib.pyplot as plt
+import matplotlib.patches as mpatches
 import matplotlib.patheffects as path_effects
 from matplotlib.colors import ListedColormap, BoundaryNorm
 import cartopy.crs as ccrs
@@ -81,6 +82,11 @@ CWA_GEOJSON_URL = (
 )
 CWA_OVERLAY_PATH = OUTPUT_DIR / "cwa_overlay.png"
 
+# Toggleable Snow Mask Overlay Controls (50-member IFS 24-hr sf / tp)
+SNOW_MASK_FRAC_THRESH  = 0.50   # Dim where >= 50% of 24-hr mean QPF falls as snow (SWE)
+SNOW_MASK_MIN_TP_IN    = 0.10   # Minimum 24-hr mean QPF floor (inches) to avoid trace noise
+SNOW_MASK_LIQ_OVERRIDE = 2.00   # Do NOT mask if mean liquid rain (tp - sf) >= 2.0" (Western rain-on-snow protection)
+
 MAX_RUNS_TO_KEEP = 10
 MAX_NEW_ENS_RUNS_PER_JOB = 2
 STEP_WORKERS = 2       # Concurrent forecast steps (gentle burst concurrency avoids 503s)
@@ -104,7 +110,7 @@ CIRCULAR_FOOTPRINT_3D = ((x_g**2 + y_g**2) <= RADIUS_PTS**2).astype(np.uint8)[np
 y150, x150 = np.ogrid[-6:7, -6:7]
 FOOTPRINT_150KM_2D = ((x150**2 + y150**2) <= 36).astype(np.uint8)
 
-# Shared fixed canvas geometry so every product & the transparent CWA overlay align pixel-for-pixel
+# Shared fixed canvas geometry so every product & transparent overlay (CWA + Snow Mask) align pixel-for-pixel
 PROJ = ccrs.LambertConformal(central_longitude=-97.5, central_latitude=38.5)
 MAP_EXTENT = [-120.0, -72.0, 22.0, 50.0]
 FIG_SIZE = (11.2, 8.6)
@@ -129,11 +135,20 @@ def make_http_session():
     )
     adapter = HTTPAdapter(pool_connections=16, pool_maxsize=16, max_retries=retry)
     session.mount("https://", adapter)
-    session.headers.update({"User-Agent": "ECMWF-IFS-ERO-Viewer/4.0"})
+    session.headers.update({"User-Agent": "ECMWF-IFS-ERO-Viewer/4.1"})
     return session
 
 
 HTTP = make_http_session()
+
+
+def _precip_da_to_inches(da):
+    """Converts ECMWF tp or sf DataArray to inches safely across both meters (50r1) and kg m**-2 (50r2)."""
+    units = str(da.attrs.get("GRIB_units") or da.attrs.get("units") or "").lower()
+    vals = da.values.astype(np.float32)
+    if ("kg" in units) or ("mm" in units) or ("m**-2" in units) or ("m-2" in units):
+        return vals / 25.4
+    return vals * 39.3701
 
 
 def resolve_imfc_climo_path():
@@ -342,6 +357,86 @@ def ensure_cwa_overlay():
     except Exception as e:
         print(f"Warning: could not generate CWA overlay ({e}); overlay button will gracefully hide.")
         return False
+
+
+def render_snow_mask_overlay(tp_start_in, tp_end_in, sf_start_in, sf_end_in, conus_mask, lon_2d, lat_2d, filename, out_dir):
+    """
+    Renders a pixel-locked transparent RGBA snowmask overlay for ML ERO maps (v2/v3/v4).
+    Dims & hatches CONUS land areas where 50-member IFS ensemble-mean snowfall accounts for
+    >= 50% of 24-hr QPF (>= 0.10" total) AND mean liquid rain (tp - sf) < 2.0".
+    """
+    tp_24h = np.clip(tp_end_in - tp_start_in, 0.0, None)
+    sf_24h = np.minimum(np.clip(sf_end_in - sf_start_in, 0.0, None), tp_24h)
+
+    mean_tp = tp_24h.mean(axis=0)
+    mean_sf = sf_24h.mean(axis=0)
+    mean_rain = np.clip(mean_tp - mean_sf, 0.0, None)
+    snow_frac = np.where(mean_tp >= SNOW_MASK_MIN_TP_IN, mean_sf / np.maximum(mean_tp, 1e-6), 0.0)
+
+    raw_mask = (
+        conus_mask
+        & (mean_tp >= SNOW_MASK_MIN_TP_IN)
+        & (snow_frac >= SNOW_MASK_FRAC_THRESH)
+        & (mean_rain < SNOW_MASK_LIQ_OVERRIDE)
+    )
+
+    # Gentle land-masked smooth so frost boundary contours look crisp rather than stair-stepped
+    w = conus_mask.astype(np.float32)
+    num = gaussian_filter(raw_mask.astype(np.float32) * w, sigma=0.55, mode="constant", cval=0.0)
+    den = gaussian_filter(w, sigma=0.55, mode="constant", cval=0.0)
+    mask_smooth = np.where(conus_mask & (den > 1e-6), num / np.maximum(den, 1e-6), 0.0).astype(np.float32)
+
+    fig, ax = plt.subplots(figsize=FIG_SIZE, dpi=FIG_DPI, subplot_kw={"projection": PROJ})
+    fig.patch.set_alpha(0.0)
+    ax.patch.set_alpha(0.0)
+    ax.set_extent(MAP_EXTENT, crs=ccrs.PlateCarree())
+    for sp in ax.spines.values():
+        sp.set_visible(False)
+
+    if mask_smooth.max() >= 0.50:
+        # Semi-transparent cool-white frost veil (dims bright ERO tiers without erasing them)
+        ax.contourf(
+            lon_2d, lat_2d, mask_smooth, levels=[0.50, 1.50],
+            colors=["#f8fafc"], alpha=0.58, transform=ccrs.PlateCarree(), zorder=2,
+        )
+        # Subtle blue diagonal hatching so frozen zones read clearly on any screen brightness
+        cs_h = ax.contourf(
+            lon_2d, lat_2d, mask_smooth, levels=[0.50, 1.50],
+            colors=["none"], hatches=["///"], transform=ccrs.PlateCarree(), zorder=3,
+        )
+        for artist in getattr(cs_h, "collections", [cs_h]):
+            artist.set_edgecolor((0.114, 0.306, 0.847, 0.42))
+            artist.set_linewidth(0.0)
+        # Thin dashed blue boundary contour
+        ax.contour(
+            lon_2d, lat_2d, mask_smooth, levels=[0.50],
+            colors=["#1d4ed8"], linewidths=0.95, linestyles="--", alpha=0.78,
+            transform=ccrs.PlateCarree(), zorder=4,
+        )
+        # Compact floating legend badge in open ocean (bottom-left off Baja — never covers CONUS land)
+        patch = mpatches.Patch(
+            facecolor=(0.973, 0.980, 0.988, 0.90),
+            edgecolor=(0.114, 0.306, 0.847, 0.78),
+            hatch="///",
+            linewidth=0.9,
+            label=f'Snow Mask: ≥{int(SNOW_MASK_FRAC_THRESH * 100)}% QPF as Snow (Liquid < {SNOW_MASK_LIQ_OVERRIDE:g}")',
+        )
+        leg = ax.legend(
+            handles=[patch], loc="lower left", bbox_to_anchor=(0.008, 0.014),
+            frameon=True, facecolor=(1.0, 1.0, 1.0, 0.90), edgecolor="#64748b",
+            fontsize=7.8, borderpad=0.45, handlelength=2.0,
+        )
+        for txt in leg.get_texts():
+            txt.set_fontweight("bold")
+            txt.set_color("#0f172a")
+
+    fig.subplots_adjust(**SUBPLOT_MARGINS)
+    out_path = out_dir / filename
+    fig.savefig(out_path, transparent=True)
+    plt.close(fig)
+
+    with Image.open(out_path) as im:
+        im.save(out_path, optimize=True)
 
 
 # ==========================================
@@ -839,12 +934,13 @@ def compute_percentile_rank(fcst_2d, pct_vals, thresh_3d, min_val=0.0):
 # ==========================================
 # 6. ENSEMBLE (0.25°) & 9KM DETERMINISTIC ENGINES
 # ==========================================
-def _fetch_ens_step_files(date_str, cycle_hr, cycle_id, step):
+def _fetch_ens_step_files(date_str, cycle_hr, cycle_id, step, include_sf=False):
     sfc_file = WORKDIR / f"ens_sfc_{cycle_id}_f{step:03d}.grib2"
     pl_file = WORKDIR / f"ens_pl_{cycle_id}_f{step:03d}.grib2"
+    sfc_params = ["tp", "mucape", "tcwv", "sf"] if include_sf else ["tp", "mucape", "tcwv"]
     fetch_grib_subset_direct(
         date_str, cycle_hr, "0p25", "enfo", "pf", step,
-        levtype="sfc", params=["tp", "mucape", "tcwv"], target_path=sfc_file
+        levtype="sfc", params=sfc_params, target_path=sfc_file
     )
     fetch_grib_subset_direct(
         date_str, cycle_hr, "0p25", "enfo", "pf", step,
@@ -854,7 +950,7 @@ def _fetch_ens_step_files(date_str, cycle_hr, cycle_id, step):
 
 
 def _read_surface_vars_single_pass(sfc_file):
-    """Decodes tp, mucape, and tcwv in one cfgrib scan."""
+    """Decodes tp (in), mucape (J/kg), tcwv (in), and optional sf (in SWE) in one cfgrib scan."""
     datasets = cfgrib.open_datasets(str(sfc_file), backend_kwargs={"indexpath": ""})
     extracted = {}
     lats_out, lons_out = None, None
@@ -862,19 +958,26 @@ def _read_surface_vars_single_pass(sfc_file):
         for ds in datasets:
             w_lon = LON_WEST % 360.0 if ds.longitude.max() > 180 else LON_WEST
             e_lon = LON_EAST % 360.0 if ds.longitude.max() > 180 else LON_EAST
-            for var_name in ("tp", "mucape", "tcwv"):
-                if var_name in ds:
+            for var_name in ("tp", "mucape", "tcwv", "sf"):
+                if var_name in ds and var_name not in extracted:
                     da = ds[var_name].sel(latitude=slice(LAT_NORTH, LAT_SOUTH), longitude=slice(w_lon, e_lon)).load()
+                    if "number" in da.dims:
+                        da = da.sortby("number")
                     if da.longitude.max() > 180:
                         da = da.assign_coords(longitude=da.longitude - 360.0)
-                    extracted[var_name] = da.values.astype(np.float32)
+                    if var_name in ("tp", "sf"):
+                        extracted[var_name] = _precip_da_to_inches(da)
+                    elif var_name == "tcwv":
+                        extracted[var_name] = da.values.astype(np.float32) / 25.4
+                    else:
+                        extracted[var_name] = da.values.astype(np.float32)
                     if lats_out is None:
                         lats_out = da.latitude.values
                         lons_out = da.longitude.values
     finally:
         for ds in datasets:
             ds.close()
-    return extracted["tp"], extracted["mucape"], extracted["tcwv"] / 25.4, lats_out, lons_out
+    return extracted["tp"], extracted["mucape"], extracted["tcwv"], extracted.get("sf"), lats_out, lons_out
 
 
 def process_ensemble_cycle(init_dt, climo_ds, imfc_climo_ds=None, ml_bundle_v2=None, ml_bundle_v3=None, ml_bundle_v4=None):
@@ -891,6 +994,8 @@ def process_ensemble_cycle(init_dt, climo_ds, imfc_climo_ds=None, ml_bundle_v2=N
 
     periods = build_synoptic_periods(init_dt)
     all_steps = sorted(list({s for p in periods for s in p["steps"]}))
+    # Fetch snowfall (sf) ONLY at the 6 12Z period boundary steps (adds ~3-5s total per cycle)
+    boundary_steps = {p["f_start"] for p in periods} | {p["f_end"] for p in periods}
     R_EARTH = 6371000.0
 
     period_state = {}
@@ -900,23 +1005,27 @@ def process_ensemble_cycle(init_dt, climo_ds, imfc_climo_ds=None, ml_bundle_v2=N
     with ThreadPoolExecutor(max_workers=STEP_WORKERS) as pool:
         futures = {}
         for s in all_steps[:STEP_WORKERS * 2]:
-            futures[s] = pool.submit(_fetch_ens_step_files, date_str, cycle_hr, cycle_id, s)
+            futures[s] = pool.submit(_fetch_ens_step_files, date_str, cycle_hr, cycle_id, s, s in boundary_steps)
 
         for idx, step in enumerate(all_steps):
             t_s = time.time()
             ahead_idx = idx + STEP_WORKERS * 2
             if ahead_idx < len(all_steps):
                 ahead_step = all_steps[ahead_idx]
-                futures[ahead_step] = pool.submit(_fetch_ens_step_files, date_str, cycle_hr, cycle_id, ahead_step)
+                futures[ahead_step] = pool.submit(
+                    _fetch_ens_step_files, date_str, cycle_hr, cycle_id, ahead_step, ahead_step in boundary_steps
+                )
 
             sfc_file, pl_file = futures.pop(step).result()
 
-            tp_curr, cape_curr, pw_curr, step_lats, step_lons = _read_surface_vars_single_pass(sfc_file)
+            tp_curr, cape_curr, pw_curr, sf_curr, step_lats, step_lons = _read_surface_vars_single_pass(sfc_file)
 
             with xr.open_dataset(pl_file, engine="cfgrib", backend_kwargs={"filter_by_keys": {"typeOfLevel": "isobaricInhPa", "level": 850}, "indexpath": ""}) as ds_pl:
                 w_lon = LON_WEST % 360.0 if ds_pl.longitude.max() > 180 else LON_WEST
                 e_lon = LON_EAST % 360.0 if ds_pl.longitude.max() > 180 else LON_EAST
                 pl_sub = ds_pl[["u", "v", "q"]].sel(latitude=slice(LAT_NORTH, LAT_SOUTH), longitude=slice(w_lon, e_lon)).load()
+                if "number" in pl_sub.dims:
+                    pl_sub = pl_sub.sortby("number")
                 q_gkg = pl_sub["q"].values.astype(np.float32) * 1000.0
                 u_ms = pl_sub["u"].values.astype(np.float32)
                 v_ms = pl_sub["v"].values.astype(np.float32)
@@ -936,6 +1045,8 @@ def process_ensemble_cycle(init_dt, climo_ds, imfc_climo_ds=None, ml_bundle_v2=N
                         "max_3h_qpf": np.zeros((n_mem, n_lat, n_lon), dtype=np.float32),
                         "tp_start": None,
                         "tp_end": None,
+                        "sf_start": None,
+                        "sf_end": None,
                         "max_cape": np.zeros((n_mem, n_lat, n_lon), dtype=np.float32),
                         "max_pw": np.zeros((n_mem, n_lat, n_lon), dtype=np.float32),
                         "imfc_24h": np.zeros((n_mem, n_lat, n_lon), dtype=np.float32),
@@ -947,7 +1058,7 @@ def process_ensemble_cycle(init_dt, climo_ds, imfc_climo_ds=None, ml_bundle_v2=N
                         "sum_cv_cape": np.zeros((n_mem, n_lat, n_lon), dtype=np.float32),
                     }
 
-            delta_3h = np.clip((tp_curr - tp_prev) * 39.3701, 0.0, None) if tp_prev is not None else None
+            delta_3h = np.clip(tp_curr - tp_prev, 0.0, None) if tp_prev is not None else None
             tp_prev = tp_curr
 
             # 850 hPa Moisture Flux & Convergence
@@ -969,8 +1080,12 @@ def process_ensemble_cycle(init_dt, climo_ds, imfc_climo_ds=None, ml_bundle_v2=N
                 s0, s1 = p["f_start"], p["f_end"]
                 if step == s0:
                     st["tp_start"] = tp_curr.copy()
+                    if sf_curr is not None:
+                        st["sf_start"] = sf_curr.copy()
                 if step == s1:
                     st["tp_end"] = tp_curr.copy()
+                    if sf_curr is not None:
+                        st["sf_end"] = sf_curr.copy()
                 if s0 <= step <= s1:
                     st["max_cape"] = np.maximum(st["max_cape"], cape_curr)
                     st["max_pw"] = np.maximum(st["max_pw"], pw_curr)
@@ -988,7 +1103,8 @@ def process_ensemble_cycle(init_dt, climo_ds, imfc_climo_ds=None, ml_bundle_v2=N
                 if delta_3h is not None and (s0 < step <= s1):
                     st["max_3h_qpf"] = np.maximum(st["max_3h_qpf"], delta_3h)
 
-            print(f"  [0.25° ENS] Step F{step:03d} ({idx + 1}/{len(all_steps)}) processed in {time.time() - t_s:.1f}s")
+            sf_tag = " [+sf]" if sf_curr is not None else ""
+            print(f"  [0.25° ENS] Step F{step:03d} ({idx + 1}/{len(all_steps)}){sf_tag} processed in {time.time() - t_s:.1f}s")
 
     pct_vals = climo_ds["percentile"].values
     imfc_pct_vals = imfc_climo_ds["percentile"].values if imfc_climo_ds is not None else None
@@ -996,17 +1112,16 @@ def process_ensemble_cycle(init_dt, climo_ds, imfc_climo_ds=None, ml_bundle_v2=N
     init_lbl = init_dt.strftime("%Y%m%d %H") + "z"
 
     # Preload CONUS mask, static terrain slice, live IEM FFG, and live AIFS Single+ENS (once per cycle)
-    conus_mask = non_us_geoms = lon_2d = lat_2d = land_lats = land_lons = terrain_land_map = None
-    n_land = 0
+    conus_mask, non_us_geoms, lon_2d, lat_2d = get_conus_geometries(lats, lons)
+    n_land = int(conus_mask.sum())
+    land_lats = lat_2d[conus_mask]
+    land_lons = lon_2d[conus_mask]
+    terrain_land_map = None
     ffg_ts, ffg3h_land, ffg6h_land = "MISSING", None, None
     aifs_by_period = None
 
     ref_ml = ml_bundle_v2 or ml_bundle_v3
     if ref_ml is not None:
-        conus_mask, non_us_geoms, lon_2d, lat_2d = get_conus_geometries(lats, lons)
-        n_land = int(conus_mask.sum())
-        land_lats = lat_2d[conus_mask]
-        land_lons = lon_2d[conus_mask]
         t_shape = next(iter(ref_ml["terrain"].values())).shape
         if t_shape != conus_mask.shape:
             print(f"Warning: terrain shape {t_shape} != IFS grid {conus_mask.shape}; skipping ML ERO.")
@@ -1016,7 +1131,7 @@ def process_ensemble_cycle(init_dt, climo_ds, imfc_climo_ds=None, ml_bundle_v2=N
         else:
             terrain_land_map = {k: arr[conus_mask] for k, arr in ref_ml["terrain"].items()}
 
-    if ml_bundle_v3 is not None and conus_mask is not None:
+    if ml_bundle_v3 is not None:
         t_ffg = time.time()
         ffg_ts, ffg3h_land, ffg6h_land = fetch_live_ffg_0p25(
             init_dt, lats, lons, conus_mask, smooth_sigma=ml_bundle_v3["ffg_smooth_sigma"]
@@ -1024,7 +1139,7 @@ def process_ensemble_cycle(init_dt, climo_ds, imfc_climo_ds=None, ml_bundle_v2=N
         valid_pct = float(np.isfinite(ffg3h_land).mean() * 100.0)
         print(f"  [FFG Live] Resolved IEM 5km FFG: {ffg_ts} (valid CONUS land: {valid_pct:.1f}%) in {time.time() - t_ffg:.1f}s")
 
-    if ml_bundle_v4 is not None and ml_bundle_v3 is not None and conus_mask is not None:
+    if ml_bundle_v4 is not None and ml_bundle_v3 is not None:
         t_aifs = time.time()
         aifs_by_period = fetch_live_aifs_periods(
             init_dt, periods, lats, lons, conus_mask, n_members=ml_bundle_v4["n_aifs_members"]
@@ -1042,6 +1157,16 @@ def process_ensemble_cycle(init_dt, climo_ds, imfc_climo_ds=None, ml_bundle_v2=N
         st = period_state[p_id]
         valid_str = f"Valid: {p['valid_start'].strftime('%Y-%m-%d %H')}Z – {p['valid_end'].strftime('%Y-%m-%d %H')}Z"
         sub_title = f"{p['name']} (Day {p['day_num']}: F{p['f_start']:03d}–F{p['f_end']:03d}) | {valid_str} (50-Member 0.25° IFS)"
+
+        # 0. Transparent Snow Mask Overlay (50-member IFS sf/tp >= 50% and liquid rain < 2.0")
+        if (
+            st["tp_start"] is not None and st["tp_end"] is not None
+            and st["sf_start"] is not None and st["sf_end"] is not None
+        ):
+            render_snow_mask_overlay(
+                st["tp_start"], st["tp_end"], st["sf_start"], st["sf_end"],
+                conus_mask, lon_2d, lat_2d, f"{p_id}_snow_mask.png", current_run_dir,
+            )
 
         # 1. 24-hr Max 3-hr QPF Neighborhood Probabilities (0.5", 1.0", 1.5", 2.0") & 90th Pct
         neigh_qpf = maximum_filter(st["max_3h_qpf"], footprint=CIRCULAR_FOOTPRINT_3D, mode="nearest")
@@ -1311,7 +1436,7 @@ def process_ensemble_cycle(init_dt, climo_ds, imfc_climo_ds=None, ml_bundle_v2=N
             q3_150_max = maximum_filter(q3_mean, footprint=FOOTPRINT_150KM_2D, mode="nearest")
             q3_150_mean = uniform_filter(q3_mean, size=13, mode="nearest")
 
-            q24_raw = np.clip((st["tp_end"] - st["tp_start"]) * 39.3701, 0.0, None)
+            q24_raw = np.clip(st["tp_end"] - st["tp_start"], 0.0, None)
             nq24 = maximum_filter(q24_raw, footprint=CIRCULAR_FOOTPRINT_3D, mode="nearest")
             q24_mean = nq24.mean(axis=0)
             q24_p90 = np.percentile(nq24, 90, axis=0)
@@ -1500,17 +1625,19 @@ def process_deterministic_9km_cycle(init_dt):
                 tp_da = ds["tp"].sel(latitude=slice(LAT_NORTH, LAT_SOUTH), longitude=slice(w_lon, e_lon)).load()
                 if tp_da.longitude.max() > 180:
                     tp_da = tp_da.assign_coords(longitude=tp_da.longitude - 360.0)
+                tp_curr = _precip_da_to_inches(tp_da)
+                step_lats = tp_da.latitude.values
+                step_lons = tp_da.longitude.values
             fname.unlink(missing_ok=True)
 
-            tp_curr = tp_da.values.astype(np.float32)
             if lats is None:
-                lats = tp_da.latitude.values
-                lons = tp_da.longitude.values
+                lats = step_lats
+                lons = step_lons
                 for p in periods:
                     day_max_qpf[p["id"]] = np.zeros((len(lats), len(lons)), dtype=np.float32)
 
             if tp_prev is not None:
-                delta_3h = np.clip((tp_curr - tp_prev) * 39.3701, 0.0, None)
+                delta_3h = np.clip(tp_curr - tp_prev, 0.0, None)
                 for p in periods:
                     if p["f_start"] < step <= p["f_end"]:
                         day_max_qpf[p["id"]] = np.maximum(day_max_qpf[p["id"]], delta_3h)
@@ -1562,6 +1689,7 @@ def update_manifest_and_html():
                 "det_complete": bool(status.get("det_complete", False)),
                 "has_v3": (RUNS_DIR / r / "p1_ml_ero_v3.png").exists(),
                 "has_v4": (RUNS_DIR / r / "p1_ml_ero_v4.png").exists(),
+                "has_snow_mask": (RUNS_DIR / r / "p1_snow_mask.png").exists(),
                 "periods": [
                     {
                         "id": p["id"],
@@ -1672,6 +1800,9 @@ def build_frontend_html(dest_path, has_archive=False):
     .btn-ml-v4 { background: #3b0764; border-color: #9333ea; color: #e9d5ff; }
     .btn-ml-v4:hover:not(:disabled) { background: #6b21a8; color: #fff; }
     .btn-ml-v4.active { background: #7c3aed; border-color: #c4b5fd; color: #fff; box-shadow: 0 0 8px rgba(124, 58, 237, 0.45); }
+    .btn-snow { background: #172554; color: #bfdbfe; border-color: #1e40af; }
+    .btn-snow:hover:not(:disabled) { background: #1d4ed8; color: #fff; }
+    .btn-snow.active { background: #0369a1; border-color: #7dd3fc; color: #fff; }
     .btn-cwa { background: #1e293b; color: #cbd5e1; border-color: #334155; }
     .btn-cwa.active { background: #0284c7; border-color: #38bdf8; color: #fff; }
     .btn-help { background: #1e293b; color: #7dd3fc; border-color: #334155; }
@@ -1763,6 +1894,16 @@ def build_frontend_html(dest_path, has_archive=False):
       height: auto;
       display: block;
     }
+    .img-stage img.snow-overlay {
+      display: none;
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      pointer-events: none;
+      user-select: none;
+      z-index: 4;
+    }
     .img-stage img.cwa-overlay {
       display: none;
       position: absolute;
@@ -1827,6 +1968,7 @@ def build_frontend_html(dest_path, has_archive=False):
       <span class="group-label">View:</span>
       <button class="btn active" id="btnSingle" onclick="setLayout('single')">Single</button>
       <button class="btn" id="btnSplit" onclick="setLayout('split')">Split</button>
+      <button class="btn btn-snow active" id="btnSnow" onclick="toggleSnowOverlay()" title="Dim ML ERO areas where ≥50% of 24-hr QPF falls as snow and liquid rain < 2.0&quot; (Shortcut: M)">❄️ Snow Mask</button>
       <button class="btn btn-cwa" id="btnCwa" onclick="toggleCwaOverlay()" title="Overlay NWS County Warning Area borders &amp; WFO IDs (Shortcut: C)">🗺️ CWA Borders</button>
 __ARCHIVE_BTN__      <button class="btn btn-help" onclick="toggleHelpModal(true)" title="View explanation of products (Shortcut: ? or H)">ℹ️ Guide</button>
     </div>
@@ -1865,6 +2007,8 @@ __ARCHIVE_BTN__      <button class="btn btn-help" onclick="toggleHelpModal(true)
       <div class="img-stage">
         <img id="imgPrimary" class="base-map" src="" alt="Primary IFS Graphic"
              onload="onMapLoad('Primary')" onerror="onMapError('Primary')">
+        <img id="snowPrimary" class="snow-overlay" src="" alt=""
+             onload="onSnowLoad('Primary')" onerror="onSnowError('Primary')">
         <img id="cwaPrimary" class="cwa-overlay" src="cwa_overlay.png" alt="" onerror="cwaOverlayMissing=true; syncCwaOverlays();">
       </div>
       <div id="errPrimary" class="img-fallback">Graphic not available for this archived cycle (e.g., pre-v3/v4 run — select a newer cycle).</div>
@@ -1882,6 +2026,8 @@ __ARCHIVE_BTN__      <button class="btn btn-help" onclick="toggleHelpModal(true)
       <div class="img-stage">
         <img id="imgSecondary" class="base-map" src="" alt="Secondary IFS Graphic"
              onload="onMapLoad('Secondary')" onerror="onMapError('Secondary')">
+        <img id="snowSecondary" class="snow-overlay" src="" alt=""
+             onload="onSnowLoad('Secondary')" onerror="onSnowError('Secondary')">
         <img id="cwaSecondary" class="cwa-overlay" src="cwa_overlay.png" alt="" onerror="cwaOverlayMissing=true; syncCwaOverlays();">
       </div>
       <div id="errSecondary" class="img-fallback">Graphic not available for this archived cycle (e.g., pre-v3/v4 run — select a newer cycle).</div>
@@ -1905,6 +2051,9 @@ __ARCHIVE_BTN__      <button class="btn btn-help" onclick="toggleHelpModal(true)
           </div>
           <div class="help-item">
             <b>LightGBM v2 (Baseline):</b> Original 186-cycle 5-fold time-blocked IFS-only ensemble trained against impact-weighted WPC Unified Flood Verification System (UFVS) observations within 40 km (Flash Flood LSR = 1.00, Dual ST4&gt;FFG &amp; ARI = 0.80, Single FFG/ARI = 0.45, Flood LSR/USGS = 0.25). Use <b>Split View</b> (<code>S</code>) to compare v4, v3, and v2 side-by-side on the same cycle.
+          </div>
+          <div class="help-item">
+            <b>❄️ Snow Mask Overlay (Shortcut: <code>M</code>, Default ON for ML ERO):</b> Semi-transparent frosted hatch dimming CONUS areas where 50-member IFS ensemble-mean 24-hr snowfall water equivalent (<code>sf</code>) is <b>≥50% of total QPF</b> (≥0.10" total) <b>and</b> mean liquid rainfall (<code>tp − sf</code>) is <b>&lt; 2.0"</b>. The 2.0" liquid override preserves major Western / mountain rain-on-snow corridors; toggle off anytime to inspect raw unmasked probabilities along uncertain rain/snow lines.
           </div>
           <div class="help-item">
             <b>6-Tier Probability Scale:</b> Aligned directly to operational WPC ERO risk categories with split SLGT/MDT sub-tiers: <b>5–15% (MRGL)</b>, <b>15–25% &amp; 25–40% (SLGT)</b>, <b>40–55% &amp; 55–70% (MDT)</b>, and <b>≥70% (HIGH)</b>.
@@ -1969,7 +2118,7 @@ __ARCHIVE_BTN__      <button class="btn btn-help" onclick="toggleHelpModal(true)
   </div>
 
   <div class="footer">
-    Shortcuts: <kbd>1</kbd>–<kbd>5</kbd> Valid Period &nbsp;|&nbsp; <kbd>←</kbd> / <kbd>→</kbd> Step Product &nbsp;|&nbsp; <kbd>↑</kbd> / <kbd>↓</kbd> Trend Cycles (dprog/dt with Valid Time Lock) &nbsp;|&nbsp; <kbd>S</kbd> Split View &nbsp;|&nbsp; <kbd>C</kbd> CWA Borders &nbsp;|&nbsp; <kbd>?</kbd> Guide
+    Shortcuts: <kbd>1</kbd>–<kbd>5</kbd> Valid Period &nbsp;|&nbsp; <kbd>←</kbd> / <kbd>→</kbd> Step Product &nbsp;|&nbsp; <kbd>↑</kbd> / <kbd>↓</kbd> Trend Cycles (dprog/dt with Valid Time Lock) &nbsp;|&nbsp; <kbd>S</kbd> Split View &nbsp;|&nbsp; <kbd>M</kbd> Snow Mask &nbsp;|&nbsp; <kbd>C</kbd> CWA Borders &nbsp;|&nbsp; <kbd>?</kbd> Guide
   </div>
 
   <script>
@@ -1980,9 +2129,16 @@ __ARCHIVE_BTN__      <button class="btn btn-help" onclick="toggleHelpModal(true)
     let currentValidEnd = '';
     let layoutMode = 'single';
     let showCwa = localStorage.getItem('ifs_ero_show_cwa') === '1';
+    let showSnow = localStorage.getItem('ifs_ero_show_snow') !== '0'; // Default ON for ML ERO
     let cwaOverlayMissing = false;
     const mapLoaded = { Primary: false, Secondary: false };
+    const snowLoaded = { Primary: false, Secondary: false };
+    const paneState = {
+      Primary:   { runId: '', periodId: '', prod: '' },
+      Secondary: { runId: '', periodId: '', prod: '' }
+    };
     const preloadedImages = new Map();
+    const ML_PROD_IDS = new Set(['ml_ero_v4', 'ml_ero_v3', 'ml_ero']);
 
     const PRODUCT_GROUPS = [
       // ROW 1: Raw Fields (QPF -> MUCAPE -> CAPE FC -> MFC -> PW)
@@ -2087,6 +2243,7 @@ __ARCHIVE_BTN__      <button class="btn btn-help" onclick="toggleHelpModal(true)
       document.getElementById(`img${slot}`).style.display = 'block';
       document.getElementById(`err${slot}`).style.display = 'none';
       syncCwaOverlays();
+      syncSnowOverlays();
     }
 
     function onMapError(slot) {
@@ -2094,6 +2251,17 @@ __ARCHIVE_BTN__      <button class="btn btn-help" onclick="toggleHelpModal(true)
       document.getElementById(`img${slot}`).style.display = 'none';
       document.getElementById(`err${slot}`).style.display = 'block';
       syncCwaOverlays();
+      syncSnowOverlays();
+    }
+
+    function onSnowLoad(slot) {
+      snowLoaded[slot] = true;
+      syncSnowOverlays();
+    }
+
+    function onSnowError(slot) {
+      snowLoaded[slot] = false;
+      syncSnowOverlays();
     }
 
     function syncCwaOverlays() {
@@ -2107,10 +2275,49 @@ __ARCHIVE_BTN__      <button class="btn btn-help" onclick="toggleHelpModal(true)
       });
     }
 
+    function updateSnowOverlayForSlot(slot, runId, periodId, prod) {
+      paneState[slot] = { runId, periodId, prod };
+      const el = document.getElementById(`snow${slot}`);
+      if (!el) return;
+      const runObj = manifest.runs.find(r => r.id === runId);
+      const wantSnow = ML_PROD_IDS.has(prod) && runObj && runObj.has_snow_mask;
+      if (!wantSnow) {
+        snowLoaded[slot] = false;
+        el.style.display = 'none';
+        return;
+      }
+      const url = getImageUrl(runId, periodId, 'snow_mask');
+      if (el.getAttribute('data-url') !== url) {
+        snowLoaded[slot] = false;
+        el.setAttribute('data-url', url);
+        el.src = url;
+      }
+      syncSnowOverlays();
+    }
+
+    function syncSnowOverlays() {
+      const btn = document.getElementById('btnSnow');
+      if (btn) btn.classList.toggle('active', showSnow);
+      ['Primary', 'Secondary'].forEach(slot => {
+        const el = document.getElementById(`snow${slot}`);
+        if (!el) return;
+        const st = paneState[slot];
+        const runObj = manifest.runs.find(r => r.id === st.runId);
+        const applicable = showSnow && ML_PROD_IDS.has(st.prod) && runObj && runObj.has_snow_mask;
+        el.style.display = (applicable && mapLoaded[slot] && snowLoaded[slot]) ? 'block' : 'none';
+      });
+    }
+
     function toggleCwaOverlay() {
       showCwa = !showCwa;
       localStorage.setItem('ifs_ero_show_cwa', showCwa ? '1' : '0');
       syncCwaOverlays();
+    }
+
+    function toggleSnowOverlay() {
+      showSnow = !showSnow;
+      localStorage.setItem('ifs_ero_show_snow', showSnow ? '1' : '0');
+      syncSnowOverlays();
     }
 
     function renderProductPods() {
@@ -2143,6 +2350,7 @@ __ARCHIVE_BTN__      <button class="btn btn-help" onclick="toggleHelpModal(true)
     async function init() {
       renderProductPods();
       syncCwaOverlays();
+      syncSnowOverlays();
       try {
         const res = await fetch('manifest.json?t=' + Date.now());
         manifest = await res.json();
@@ -2209,7 +2417,7 @@ __ARCHIVE_BTN__      <button class="btn btn-help" onclick="toggleHelpModal(true)
       document.getElementById('pane1Prod').value = currentProd;
 
       // Smart side-by-side comparison when viewing ML ERO products on the same run
-      const isMlProd = (currentProd === 'ml_ero_v4' || currentProd === 'ml_ero_v3' || currentProd === 'ml_ero');
+      const isMlProd = ML_PROD_IDS.has(currentProd);
       if (isMlProd && (activeRun.has_v4 || activeRun.has_v3)) {
         let peerProd = null;
         if (currentProd === 'ml_ero_v4' && activeRun.has_v3) {
@@ -2304,6 +2512,15 @@ __ARCHIVE_BTN__      <button class="btn btn-help" onclick="toggleHelpModal(true)
           }
         });
       });
+
+      if (runObj.has_snow_mask) {
+        runObj.periods.forEach(pr => {
+          const u = getImageUrl(runId, pr.id, 'snow_mask');
+          if (!preloadedImages.has(u)) {
+            const im = new Image(); im.src = u; preloadedImages.set(u, im);
+          }
+        });
+      }
     }
 
     function setProduct(btn) {
@@ -2375,6 +2592,7 @@ __ARCHIVE_BTN__      <button class="btn btn-help" onclick="toggleHelpModal(true)
     function updateSingleViewer() {
       if (layoutMode === 'split') return;
       document.getElementById('imgPrimary').src = getImageUrl(currentRunId, currentPeriod, currentProd);
+      updateSnowOverlayForSlot('Primary', currentRunId, currentPeriod, currentProd);
     }
 
     function updatePane1() {
@@ -2382,6 +2600,7 @@ __ARCHIVE_BTN__      <button class="btn btn-help" onclick="toggleHelpModal(true)
       const p = document.getElementById('pane1Period').value;
       const prod = document.getElementById('pane1Prod').value;
       document.getElementById('imgPrimary').src = getImageUrl(r, p, prod);
+      updateSnowOverlayForSlot('Primary', r, p, prod);
     }
 
     function updatePane2() {
@@ -2390,6 +2609,7 @@ __ARCHIVE_BTN__      <button class="btn btn-help" onclick="toggleHelpModal(true)
       const prod = document.getElementById('pane2Prod').value;
       preloadRunImages(r);
       document.getElementById('imgSecondary').src = getImageUrl(r, p, prod);
+      updateSnowOverlayForSlot('Secondary', r, p, prod);
     }
 
     function onPane1RunChange() {
@@ -2434,6 +2654,7 @@ __ARCHIVE_BTN__      <button class="btn btn-help" onclick="toggleHelpModal(true)
       if (e.key === 'ArrowLeft') { e.preventDefault(); stepProduct(-1); }
       if (e.key === 'ArrowRight') { e.preventDefault(); stepProduct(1); }
       if (e.key === 's' || e.key === 'S') { setLayout(layoutMode === 'single' ? 'split' : 'single'); }
+      if (e.key === 'm' || e.key === 'M') { toggleSnowOverlay(); }
       if (e.key === 'c' || e.key === 'C') { toggleCwaOverlay(); }
       if (e.key === '?' || e.key === 'h' || e.key === 'H') {
         const modal = document.getElementById('helpModal');
