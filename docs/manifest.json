@@ -1,5 +1,5 @@
 {
-  "updated_utc": "2026-12-16 22:01 UTC",
+  "updated_utc": "2026-12-16 22:08 UTC",
   "latest": "20261216_12",
   "runs": [
     {
@@ -9,6 +9,7 @@
       "det_complete": true,
       "has_v3": true,
       "has_v4": true,
+      "has_snow_mask": true,
       "periods": [
         {
           "id": "p1",
@@ -49,6 +50,7 @@
       "det_complete": true,
       "has_v3": true,
       "has_v4": true,
+      "has_snow_mask": false,
       "periods": [
         {
           "id": "p1",
@@ -89,6 +91,7 @@
       "det_complete": true,
       "has_v3": true,
       "has_v4": true,
+      "has_snow_mask": false,
       "periods": [
         {
           "id": "p1",
@@ -129,6 +132,7 @@
       "det_complete": true,
       "has_v3": true,
       "has_v4": true,
+      "has_snow_mask": false,
       "periods": [
         {
           "id": "p1",
@@ -169,6 +173,7 @@
       "det_complete": true,
       "has_v3": true,
       "has_v4": true,
+      "has_snow_mask": false,
       "periods": [
         {
           "id": "p1",
@@ -209,6 +214,7 @@
       "det_complete": true,
       "has_v3": true,
       "has_v4": true,
+      "has_snow_mask": false,
       "periods": [
         {
           "id": "p1",
@@ -249,6 +255,7 @@
       "det_complete": true,
       "has_v3": true,
       "has_v4": true,
+      "has_snow_mask": false,
       "periods": [
         {
           "id": "p1",
@@ -289,6 +296,7 @@
       "det_complete": true,
       "has_v3": true,
       "has_v4": true,
+      "has_snow_mask": false,
       "periods": [
         {
           "id": "p1",
@@ -329,6 +337,7 @@
       "det_complete": true,
       "has_v3": true,
       "has_v4": true,
+      "has_snow_mask": false,
       "periods": [
         {
           "id": "p1",
@@ -369,6 +378,7 @@
       "det_complete": true,
       "has_v3": true,
       "has_v4": true,
+      "has_snow_mask": false,
       "periods": [
         {
           "id": "p1",
