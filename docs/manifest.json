@@ -1,12 +1,12 @@
 {
-  "updated_utc": "2026-12-22 08:07 UTC",
+  "updated_utc": "2026-12-22 10:01 UTC",
   "latest": "20261222_00",
   "runs": [
     {
       "id": "20261222_00",
       "label": "2026-12-22 00z",
       "init": "2026-12-22T00:00:00Z",
-      "det_complete": false,
+      "det_complete": true,
       "has_v3": true,
       "has_v4": true,
       "has_snow_mask": true,
