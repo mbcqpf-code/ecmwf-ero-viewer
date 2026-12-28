@@ -2,348 +2,400 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8">
-  <title>ECMWF IFS ML ERO — Historical Verification Archive</title>
+  <title>ECMWF ML ERO (v4 +AIFS) — Day 5 → Day 1 Case Archive</title>
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <style>
     :root {
-      --bg: #090d16;
-      --panel: #131b2e;
-      --pod-bg: #0d1424;
-      --border: #232f48;
-      --text: #f1f5f9;
-      --muted: #94a3b8;
-      --accent: #2563eb;
-      --accent-hover: #3b82f6;
-      --win: #34d399;
-      --loss: #f87171;
+      --bg: #090d16; --panel: #131b2e; --pod: #0d1424; --border: #232f48;
+      --text: #f1f5f9; --muted: #94a3b8; --v4: #7c3aed; --v4h: #8b5cf6;
+      --win: #34d399; --loss: #f87171; --blue: #0284c7;
     }
     * { box-sizing: border-box; }
     body {
       margin: 0; background: var(--bg); color: var(--text);
       font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-      display: flex; flex-direction: column; align-items: center;
-      padding: 0 12px 24px 12px;
+      display: flex; flex-direction: column; align-items: center; padding: 0 12px 24px 12px;
     }
-
     .header {
-      width: 100%; max-width: 1360px;
-      padding: 10px 4px 8px 4px;
-      display: flex; align-items: center; justify-content: space-between;
-      flex-wrap: wrap; gap: 10px;
+      width: 100%; max-width: 1420px; padding: 10px 4px 6px 4px;
+      display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px;
     }
-    .header h2 { margin: 0 0 2px 0; font-size: 1.18rem; }
-    .header p { margin: 0; color: var(--muted); font-size: 0.78rem; }
-
-    .toolbar {
-      width: 100%; max-width: 1360px;
-      background: var(--panel); border: 1px solid var(--border);
-      border-radius: 8px; padding: 10px 12px; margin-bottom: 10px;
-      display: flex; flex-direction: column; gap: 8px;
+    .header h2 { margin: 0 0 2px 0; font-size: 1.16rem; }
+    .header p  { margin: 0; color: var(--muted); font-size: 0.78rem; }
+    .toolbar, .stepper-bar {
+      width: 100%; max-width: 1420px; background: var(--panel); border: 1px solid var(--border);
+      border-radius: 8px; padding: 8px 12px; margin-bottom: 8px;
+      display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px;
     }
-    .row {
-      display: flex; align-items: center; justify-content: space-between;
-      flex-wrap: wrap; gap: 8px;
-    }
-    .ctrl-group {
-      display: flex; align-items: center; gap: 6px; flex-wrap: wrap;
-    }
-    .lbl {
-      font-size: 11px; font-weight: 700; color: var(--muted);
-      text-transform: uppercase; letter-spacing: 0.35px;
-    }
-
+    .stepper-bar { background: var(--pod); }
+    .grp { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; }
+    .lbl { font-size: 10.5px; font-weight: 700; color: var(--muted); text-transform: uppercase; }
     select, .btn {
       background: #1e293b; color: #e2e8f0; border: 1px solid var(--border);
-      padding: 5px 9px; border-radius: 4px; font-size: 11.5px; font-weight: 600;
-      cursor: pointer; text-decoration: none; transition: 0.14s;
+      padding: 4px 9px; border-radius: 4px; font-size: 11.5px; font-weight: 600; cursor: pointer;
     }
     select { background: #0f172a; }
     .btn:hover:not(:disabled) { background: #334155; color: #fff; border-color: #475569; }
     .btn:disabled { opacity: 0.35; cursor: not-allowed; }
-    .btn-primary { background: var(--accent); border-color: var(--accent-hover); color: #fff; }
-    .btn-primary:hover:not(:disabled) { background: var(--accent-hover); }
-    .btn-back { background: #1e293b; color: #93c5fd; border-color: #334155; }
-
-    /* Scorecard Strip */
-    .scorecard {
-      width: 100%; max-width: 1360px;
-      background: var(--pod-bg); border: 1px solid var(--border);
-      border-radius: 8px; padding: 8px 14px; margin-bottom: 10px;
-      display: flex; align-items: center; justify-content: space-between;
-      flex-wrap: wrap; gap: 10px; font-size: 12px;
+    .btn.active { background: var(--v4); border-color: #c4b5fd; color: #fff; }
+    .btn-ov { background: #3f1d1d; border-color: #991b1b; color: #fecaca; }
+    .btn-ov.active { background: #dc2626; border-color: #f87171; color: #fff; box-shadow: 0 0 8px rgba(220,38,38,0.4); }
+    .btn-cwa.active { background: var(--blue); border-color: #38bdf8; color: #fff; }
+    .btn-play { background: #14532d; border-color: #22c55e; color: #bbf7d0; }
+    .btn-play.playing { background: #b45309; border-color: #f59e0b; color: #fff; }
+    .lead-pill {
+      display: flex; flex-direction: column; align-items: center; min-width: 78px;
+      padding: 4px 8px; border-radius: 5px; border: 1px solid var(--border);
+      background: #131b2e; color: #cbd5e1; cursor: pointer; transition: 0.14s;
     }
-    .stat-group {
-      display: flex; align-items: center; gap: 14px; flex-wrap: wrap;
-    }
+    .lead-pill:hover { border-color: #64748b; color: #fff; }
+    .lead-pill.active { background: #2e1065; border-color: #a78bfa; color: #fff; box-shadow: 0 0 8px rgba(124,58,237,0.45); }
+    .lp-day { font-size: 11.5px; font-weight: 800; }
+    .lp-sub { font-size: 9.5px; color: #94a3b8; }
+    .lead-pill.active .lp-sub { color: #ddd6fe; }
+    .stats { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }
     .stat { display: flex; flex-direction: column; gap: 1px; }
-    .stat-k { font-size: 10px; color: var(--muted); text-transform: uppercase; font-weight: 700; }
-    .stat-v { font-size: 13px; font-weight: 700; color: var(--text); }
-    .pos { color: var(--win); }
-    .neg { color: var(--loss); }
-
+    .sk { font-size: 9.5px; color: var(--muted); text-transform: uppercase; font-weight: 700; }
+    .sv { font-size: 12.5px; font-weight: 700; }
+    .pos { color: var(--win); } .neg { color: var(--loss); }
     .badge {
-      display: inline-block; padding: 2px 6px; border-radius: 4px;
-      font-size: 10.5px; font-weight: 700; background: #1e293b;
-      border: 1px solid #334155; color: #cbd5e1; margin-right: 3px;
+      display: inline-block; padding: 2px 6px; border-radius: 4px; font-size: 10px; font-weight: 700;
+      background: #1e293b; border: 1px solid #334155; color: #cbd5e1;
     }
     .badge-HIGH { background: #581c87; border-color: #c084fc; color: #f5d0fe; }
     .badge-MDT  { background: #7f1d1d; border-color: #f87171; color: #fecaca; }
     .badge-SLGT { background: #713f12; border-color: #facc15; color: #fef08a; }
     .badge-MRGL { background: #14532d; border-color: #4ade80; color: #bbf7d0; }
 
-    .stage {
-      width: 100%; max-width: 1360px;
-      background: #000; border: 1px solid var(--border); border-radius: 8px;
-      overflow: hidden; box-shadow: 0 10px 25px rgba(0,0,0,0.6);
+    .grid-stage {
+      width: 100%; max-width: 1420px;
+      display: grid; grid-template-columns: 1fr 1fr; gap: 8px;
     }
-    .stage img { width: 100%; height: auto; display: block; }
-    .empty-msg {
-      display: none; padding: 70px 20px; text-align: center;
-      color: var(--muted); font-size: 0.95rem; font-weight: 600; background: #0b1120;
+    .grid-stage.focus-mode { grid-template-columns: 1fr; max-width: 1060px; }
+    .panel-card {
+      background: #000; border: 1px solid var(--border); border-radius: 8px; overflow: hidden;
+      cursor: zoom-in; position: relative; transition: border-color 0.15s;
     }
-
+    .panel-card:hover { border-color: #60a5fa; }
+    .grid-stage.focus-mode .panel-card { cursor: zoom-out; }
+    .panel-card.hidden-panel { display: none; }
+    .img-wrap { position: relative; width: 100%; line-height: 0; }
+    .img-wrap img.base { width: 100%; height: auto; display: block; }
+    .img-wrap img.ov-ufvs {
+      display: none; position: absolute; inset: 0; width: 100%; height: 100%;
+      pointer-events: none; user-select: none; z-index: 4;
+    }
+    .img-wrap img.ov-cwa {
+      display: none; position: absolute; inset: 0; width: 100%; height: 100%;
+      pointer-events: none; user-select: none; z-index: 5;
+    }
+    .ov-legend {
+      display: none; width: 100%; max-width: 1420px; margin-bottom: 6px; padding: 5px 12px;
+      background: #1a1020; border: 1px solid #6b21a8; border-radius: 6px;
+      font-size: 11px; color: #e2e8f0; align-items: center; gap: 14px; flex-wrap: wrap;
+    }
+    .dot { display: inline-block; width: 10px; height: 10px; border-radius: 50%; vertical-align: middle; margin-right: 4px; }
+    .empty { display: none; padding: 60px 20px; text-align: center; color: var(--muted); font-weight: 600; }
     .footer { margin-top: 10px; color: var(--muted); font-size: 11.5px; text-align: center; }
     kbd { background: #1e293b; border: 1px solid #334155; padding: 2px 5px; border-radius: 3px; }
+    @media (max-width: 900px) { .grid-stage { grid-template-columns: 1fr; } }
   </style>
 </head>
 <body>
   <div class="header">
     <div>
-      <h2>ECMWF IFS LightGBM v2 — Historical Verification Archive (2024–2026)</h2>
-      <p id="subInfo">Out-of-Fold 4-Panel Comparison: LightGBM v2 vs. Operational WPC ERO vs. CSU-MLP UFVS v2022 vs. Observed UFVS</p>
+      <h2>ECMWF ML ERO (v4 +AIFS &amp; v3 +FFG) — Day 5 → Day 1 Verification Archive</h2>
+      <p id="subInfo">Loading archive manifest...</p>
     </div>
-    <div class="ctrl-group">
-      <a class="btn btn-back" href="../">← Live Viewer</a>
+    <div class="grp">
+      <a class="btn" href="../" style="text-decoration:none;">← Live Viewer</a>
+      <button class="btn btn-ov" id="btnUfvsOv" onclick="toggleUfvsOverlay()" title="Overlay observed UFVS markers directly onto v4, v3, and WPC maps (Shortcut: U)">🎯 UFVS Overlay</button>
+      <button class="btn btn-cwa" id="btnCwa" onclick="toggleCwa()" title="Overlay NWS CWA boundaries (Shortcut: C)">🗺️ CWA Borders</button>
+      <button class="btn" id="btnResetFocus" style="display:none;" onclick="setFocus(null)">⊞ Show All 4 Panels</button>
     </div>
   </div>
 
   <div class="toolbar">
-    <div class="row">
-      <div class="ctrl-group">
-        <span class="lbl">Lead:</span>
-        <select id="fLead" onchange="applyFilters()">
-          <option value="all">All (Days 1–5)</option>
-          <option value="1">Day 1</option>
-          <option value="2">Day 2</option>
-          <option value="3">Day 3</option>
-          <option value="4">Day 4</option>
-          <option value="5">Day 5</option>
-        </select>
+    <div class="grp">
+      <span class="lbl">Region:</span>
+      <select id="fRegion" onchange="applyFilters()">
+        <option value="all">All CONUS</option>
+        <option value="WC">WC — West Coast</option><option value="SW">SW — Southwest</option>
+        <option value="MW">MW — Inter-Mtn West</option><option value="NP">NP — Northern Plains</option>
+        <option value="SP">SP — Southern Plains</option><option value="SE">SE — Southeast</option>
+        <option value="NE">NE — Northeast</option>
+      </select>
+      <span class="lbl">Season:</span>
+      <select id="fSeason" onchange="applyFilters()">
+        <option value="all">All</option>
+        <option value="DJF">DJF</option><option value="MAM">MAM</option>
+        <option value="JJA">JJA</option><option value="SON">SON</option>
+      </select>
+      <span class="lbl">Tier:</span>
+      <select id="fTier" onchange="applyFilters()">
+        <option value="all">All (SLGT+)</option>
+        <option value="MDT">MDT+</option><option value="HIGH">HIGH</option>
+      </select>
+      <span class="lbl">Sort:</span>
+      <select id="fSort" onchange="applyFilters()">
+        <option value="date_desc">Date (Newest First)</option>
+        <option value="wpc_win">Biggest v4 Win vs. WPC</option>
+        <option value="aifs_win">Biggest +AIFS Win (v4 − v3)</option>
+        <option value="hi_obs">Most High-Impact Obs</option>
+        <option value="peak_v4">Highest v4 Peak Prob</option>
+      </select>
+    </div>
+    <div class="grp">
+      <button class="btn" id="btnPrevCase" onclick="stepCase(-1)">◀ Prev Case</button>
+      <select id="caseSelect" onchange="onCaseSelect()" style="min-width:255px;"></select>
+      <button class="btn" id="btnNextCase" onclick="stepCase(1)">Next Case ▶</button>
+      <button class="btn active" onclick="randomCase()">🎲 Random</button>
+    </div>
+  </div>
 
-        <span class="lbl">Region:</span>
-        <select id="fRegion" onchange="applyFilters()">
-          <option value="all">All CONUS</option>
-          <option value="WC">WC — West Coast</option>
-          <option value="SW">SW — Southwest</option>
-          <option value="MW">MW — Inter-Mtn West</option>
-          <option value="NP">NP — Northern Plains</option>
-          <option value="SP">SP — Southern Plains</option>
-          <option value="SE">SE — Southeast</option>
-          <option value="NE">NE — Northeast</option>
-        </select>
+  <div class="stepper-bar" id="stepperBar">
+    <div class="grp">
+      <span class="lbl">dprog/dt Lead:</span>
+      <button class="btn btn-play" id="btnPlay" onclick="togglePlay()" title="Auto-loop Day 5 → Day 1 (Shortcut: Space)">▶ Loop D5→D1</button>
+      <div class="grp" id="leadPills"></div>
+    </div>
+    <div class="stats" id="statRow"></div>
+    <div class="grp" id="badgeRow"></div>
+  </div>
 
-        <span class="lbl">Season:</span>
-        <select id="fSeason" onchange="applyFilters()">
-          <option value="all">All Seasons</option>
-          <option value="DJF">Winter (DJF)</option>
-          <option value="MAM">Spring (MAM)</option>
-          <option value="JJA">Summer (JJA)</option>
-          <option value="SON">Fall (SON)</option>
-        </select>
+  <div class="ov-legend" id="ovLegend">
+    <b>🎯 UFVS Overlay Active on Forecast Panels:</b>
+    <span><span class="dot" style="background:#dc2626;border:2px solid #fff;box-shadow:0 0 0 1px #0f172a;"></span>Flash Flood LSR (1.00)</span>
+    <span><span class="dot" style="background:#1e3a8a;border:1.5px solid #fff;border-radius:1px;transform:rotate(45deg);"></span>Dual ST4&gt;FFG &amp; ARI (0.80)</span>
+    <span><span class="dot" style="background:#2563eb;border:1px solid #fff;"></span>Single FFG or ARI (0.45)</span>
+    <span><span class="dot" style="background:#93c5fd;border:1px solid #1e3a8a;"></span>Flood LSR / USGS (0.25)</span>
+  </div>
 
-        <span class="lbl">Min Tier:</span>
-        <select id="fTier" onchange="applyFilters()">
-          <option value="all">All Archived</option>
-          <option value="SLGT">SLGT+ (≥15%)</option>
-          <option value="MDT">MDT+ (≥40%)</option>
-          <option value="HIGH">HIGH (≥70%)</option>
-        </select>
+  <div id="emptyMsg" class="empty">No archived cases match these filters.</div>
 
-        <span class="lbl">Sort:</span>
-        <select id="fSort" onchange="applyFilters()">
-          <option value="date_desc">Date (Newest First)</option>
-          <option value="date_asc">Date (Oldest First)</option>
-          <option value="hi_obs">Most High-Impact Obs</option>
-          <option value="peak_lgb">Highest LGB Peak Prob</option>
-          <option value="bss_lgb">Highest LGB BSS</option>
-          <option value="diff_win">Biggest LGB Win vs. WPC</option>
-          <option value="diff_loss">Biggest WPC Win vs. LGB</option>
-        </select>
+  <div class="grid-stage" id="gridStage">
+    <div class="panel-card" id="card_v4" onclick="toggleFocus('v4')" title="Click to zoom / unzoom panel">
+      <div class="img-wrap">
+        <img id="img_v4" class="base" src="" alt="LightGBM v4 (+AIFS)">
+        <img id="ov_ufvs_v4" class="ov-ufvs" src="" alt="">
+        <img id="ov_cwa_v4" class="ov-cwa" src="cwa_overlay.webp" alt="" onerror="cwaMissing=true; syncOverlays();">
       </div>
-
-      <div class="ctrl-group">
-        <button class="btn" id="btnPrev" onclick="stepCase(-1)" title="Previous Case (←)">◀ Prev</button>
-        <select id="caseSelect" onchange="onSelectCase()" style="min-width:255px;"></select>
-        <button class="btn" id="btnNext" onclick="stepCase(1)" title="Next Case (→)">Next ▶</button>
-        <button class="btn btn-primary" onclick="randomCase()" title="Jump to a random filtered case (R)">🎲 Random</button>
+    </div>
+    <div class="panel-card" id="card_v3" onclick="toggleFocus('v3')" title="Click to zoom / unzoom panel">
+      <div class="img-wrap">
+        <img id="img_v3" class="base" src="" alt="LightGBM v3 (+FFG)">
+        <img id="ov_ufvs_v3" class="ov-ufvs" src="" alt="">
+        <img id="ov_cwa_v3" class="ov-cwa" src="cwa_overlay.webp" alt="" onerror="cwaMissing=true; syncOverlays();">
+      </div>
+    </div>
+    <div class="panel-card" id="card_wpc" onclick="toggleFocus('wpc')" title="Click to zoom / unzoom panel">
+      <div class="img-wrap">
+        <img id="img_wpc" class="base" src="" alt="Official WPC 09Z ERO">
+        <img id="ov_ufvs_wpc" class="ov-ufvs" src="" alt="">
+        <img id="ov_cwa_wpc" class="ov-cwa" src="cwa_overlay.webp" alt="" onerror="cwaMissing=true; syncOverlays();">
+      </div>
+    </div>
+    <div class="panel-card" id="card_obs" onclick="toggleFocus('obs')" title="Click to zoom / unzoom panel">
+      <div class="img-wrap">
+        <img id="img_obs" class="base" src="" alt="Observed UFVS">
+        <img id="ov_cwa_obs" class="ov-cwa" src="cwa_overlay.webp" alt="" onerror="cwaMissing=true; syncOverlays();">
       </div>
     </div>
   </div>
 
-  <div class="scorecard" id="scorecard">
-    <div class="stat-group" id="statLeft"></div>
-    <div class="ctrl-group" id="statRight"></div>
-  </div>
-
-  <div class="stage">
-    <img id="caseImg" src="" alt="Historical 4-panel verification graphic">
-    <div id="emptyMsg" class="empty-msg">No archived cases match the selected filters.</div>
-  </div>
-
   <div class="footer">
-    Shortcuts: <kbd>←</kbd> / <kbd>→</kbd> Step Cases &nbsp;|&nbsp; <kbd>R</kbd> Random Case &nbsp;|&nbsp; All LightGBM v2 forecasts shown are strictly out-of-fold (purged chronological CV).
+    Shortcuts: <kbd>5</kbd>–<kbd>1</kbd> Jump to Day 5–Day 1 &nbsp;|&nbsp; <kbd>←</kbd> / <kbd>→</kbd> Step Lead Day (D5 ↔ D1) &nbsp;|&nbsp; <kbd>Space</kbd> Play/Pause Loop &nbsp;|&nbsp; <kbd>↑</kbd> / <kbd>↓</kbd> Prev/Next Case &nbsp;|&nbsp; <kbd>U</kbd> UFVS Overlay &nbsp;|&nbsp; <kbd>C</kbd> CWA Borders &nbsp;|&nbsp; Click any panel to zoom
   </div>
 
+  <script src="archive_manifest.js"></script>
   <script>
-    let allCases = [];
-    let filtered = [];
-    let curIdx = 0;
+    let allCases = [], filtered = [], curCaseIdx = 0, curLead = 1;
+    let showUfvsOv = localStorage.getItem('arch_ufvs_ov') === '1';
+    let showCwa = localStorage.getItem('arch_show_cwa') === '1';
+    let cwaMissing = false, focusPanel = null, loopTimer = null;
     const preloaded = new Set();
-
     const TIER_RANK = { MRGL: 1, SLGT: 2, MDT: 3, HIGH: 4 };
 
+    function numOr(v, fb) { return (v !== null && v !== undefined && !Number.isNaN(v)) ? Number(v) : fb; }
+    function fmtSign(v, d=3) { return (v !== null && v !== undefined) ? ((v >= 0 ? '+' : '') + Number(v).toFixed(d)) : 'n/a'; }
+
     async function init() {
-      try {
-        const res = await fetch('archive_manifest.json?t=' + Date.now());
-        const data = await res.json();
-        allCases = data.cases || [];
-        document.getElementById('subInfo').textContent =
-          `${allCases.length} Archived Out-of-Fold Cases (${data.filter_mode} filter)  |  Built: ${data.generated_utc}`;
-        applyFilters();
-      } catch (e) {
-        document.getElementById('caseImg').style.display = 'none';
-        const em = document.getElementById('emptyMsg');
-        em.style.display = 'block';
-        em.textContent = 'Could not load archive_manifest.json. Make sure it sits beside this index.html file.';
+      let data = window.V4_ARCHIVE_MANIFEST || null;
+      if (!data) {
+        try { data = await (await fetch('archive_manifest.json?t=' + Date.now())).json(); }
+        catch (e) { document.getElementById('emptyMsg').style.display = 'block'; return; }
       }
+      allCases = data.cases || [];
+      document.getElementById('subInfo').textContent =
+        `${allCases.length} Active SLGT+ Events (Full 00Z Day 5 → Day 1 Evolution, Strict OOF)  |  Archive Size: ${data.archive_mb} / ${data.max_archive_mb} MB  |  Updated: ${data.generated_utc}`;
+      applyFilters();
     }
 
     function applyFilters() {
-      const lead   = document.getElementById('fLead').value;
-      const reg    = document.getElementById('fRegion').value;
-      const season = document.getElementById('fSeason').value;
-      const tier   = document.getElementById('fTier').value;
+      stopLoop();
+      const reg = document.getElementById('fRegion').value;
+      const sea = document.getElementById('fSeason').value;
+      const tier = document.getElementById('fTier').value;
       const sortBy = document.getElementById('fSort').value;
 
       filtered = allCases.filter(c => {
-        if (lead !== 'all' && String(c.lead_day) !== lead) return false;
         if (reg !== 'all' && !(c.regions || []).includes(reg)) return false;
-        if (season !== 'all' && c.season !== season) return false;
+        if (sea !== 'all' && c.season !== sea) return false;
         if (tier !== 'all' && (TIER_RANK[c.max_tier] || 0) < (TIER_RANK[tier] || 0)) return false;
         return true;
       });
 
       const cmp = {
-        date_desc: (a, b) => (b.valid_ymd.localeCompare(a.valid_ymd)) || (a.lead_day - b.lead_day),
-        date_asc:  (a, b) => (a.valid_ymd.localeCompare(b.valid_ymd)) || (a.lead_day - b.lead_day),
+        date_desc: (a, b) => b.valid_ymd.localeCompare(a.valid_ymd),
+        wpc_win:   (a, b) => numOr(b.mean_diff_wpc, -999) - numOr(a.mean_diff_wpc, -999),
+        aifs_win:  (a, b) => numOr(b.mean_diff_v3,  -999) - numOr(a.mean_diff_v3,  -999),
         hi_obs:    (a, b) => b.hi_obs - a.hi_obs,
-        peak_lgb:  (a, b) => b.peak_lgb - a.peak_lgb,
-        bss_lgb:   (a, b) => b.bss_lgb - a.bss_lgb,
-        diff_win:  (a, b) => b.bss_diff_wpc - a.bss_diff_wpc,
-        diff_loss: (a, b) => a.bss_diff_wpc - b.bss_diff_wpc,
+        peak_v4:   (a, b) => b.peak_v4_max - a.peak_v4_max,
       }[sortBy];
       filtered.sort(cmp);
 
-      const sel = document.getElementById('caseSelect');
-      sel.innerHTML = filtered.map((c, i) =>
-        `<option value="${i}">[${i + 1}/${filtered.length}] ${c.valid_end} (D${c.lead_day}) — ${c.max_tier} | LGB ${c.bss_lgb >= 0 ? '+' : ''}${c.bss_lgb.toFixed(2)}</option>`
+      document.getElementById('caseSelect').innerHTML = filtered.map((c, i) =>
+        `<option value="${i}">[${i+1}/${filtered.length}] ${c.short_label} | ${c.max_tier} | HI Obs: ${c.hi_obs}</option>`
       ).join('');
-
-      curIdx = 0;
-      renderCurrent();
+      curCaseIdx = 0;
+      curLead = 1;
+      renderCase();
     }
 
-    function fmtSign(v, dec = 3) {
-      return (v >= 0 ? '+' : '') + Number(v).toFixed(dec);
+    function preloadCase(vd) {
+      ['ufvs_panel', 'ufvs_overlay'].forEach(f => {
+        const u = `cases/${vd}/${f}.webp`;
+        if (!preloaded.has(u)) { const im = new Image(); im.src = u; preloaded.add(u); }
+      });
+      for (let d = 5; d >= 1; d--) {
+        ['v4', 'v3', 'wpc'].forEach(m => {
+          const u = `cases/${vd}/${m}_d${d}.webp`;
+          if (!preloaded.has(u)) { const im = new Image(); im.src = u; preloaded.add(u); }
+        });
+      }
     }
 
-    function preloadAround(idx) {
-      [-1, 1, 2].forEach(d => {
-        const j = idx + d;
-        if (j >= 0 && j < filtered.length) {
-          const url = filtered[j].img;
-          if (!preloaded.has(url)) {
-            const im = new Image(); im.src = url; preloaded.add(url);
-          }
-        }
+    function renderCase() {
+      const has = filtered.length > 0;
+      document.getElementById('gridStage').style.display = has ? 'grid' : 'none';
+      document.getElementById('stepperBar').style.display = has ? 'flex' : 'none';
+      document.getElementById('emptyMsg').style.display = has ? 'none' : 'block';
+      document.getElementById('btnPrevCase').disabled = (!has || curCaseIdx <= 0);
+      document.getElementById('btnNextCase').disabled = (!has || curCaseIdx >= filtered.length - 1);
+      if (!has) return;
+
+      const c = filtered[curCaseIdx];
+      document.getElementById('caseSelect').value = String(curCaseIdx);
+      preloadCase(c.valid_ymd);
+      if (curCaseIdx + 1 < filtered.length) preloadCase(filtered[curCaseIdx + 1].valid_ymd);
+
+      document.getElementById('img_obs').src = `cases/${c.valid_ymd}/ufvs_panel.webp`;
+      const ovUrl = `cases/${c.valid_ymd}/ufvs_overlay.webp`;
+      ['v4', 'v3', 'wpc'].forEach(k => { document.getElementById(`ov_ufvs_${k}`).src = ovUrl; });
+
+      const regBadges = (c.regions || []).map(r => `<span class="badge">${r}</span>`).join('');
+      document.getElementById('badgeRow').innerHTML = `<span class="badge badge-${c.max_tier}">${c.max_tier}</span>${regBadges}`;
+
+      renderLeadFrame();
+    }
+
+    function renderLeadFrame() {
+      if (!filtered.length) return;
+      const c = filtered[curCaseIdx];
+      const st = c.leads[String(curLead)];
+
+      document.getElementById('leadPills').innerHTML = [5, 4, 3, 2, 1].map(d => {
+        const s = c.leads[String(d)];
+        const bStr = (s.bss_v4 !== null) ? `BSS ${fmtSign(s.bss_v4, 2)}` : `Pk ${s.peak_v4.toFixed(0)}%`;
+        return `<div class="lead-pill ${d === curLead ? 'active' : ''}" onclick="setLead(${d})">
+          <span class="lp-day">Day ${d}</span><span class="lp-sub">${bStr}</span>
+        </div>`;
+      }).join('');
+
+      document.getElementById('img_v4').src  = `cases/${c.valid_ymd}/v4_d${curLead}.webp`;
+      document.getElementById('img_v3').src  = `cases/${c.valid_ymd}/v3_d${curLead}.webp`;
+      document.getElementById('img_wpc').src = `cases/${c.valid_ymd}/wpc_d${curLead}.webp`;
+
+      const dWpc = (st.bss_v4 !== null && st.bss_wpc !== null) ? (st.bss_v4 - st.bss_wpc) : null;
+      const dV3  = (st.bss_v4 !== null && st.bss_v3  !== null) ? (st.bss_v4 - st.bss_v3)  : null;
+      document.getElementById('statRow').innerHTML = `
+        <div class="stat"><span class="sk">Valid Window</span><span class="sv">${c.valid_label}</span></div>
+        <div class="stat"><span class="sk">v4 Disc BSS</span><span class="sv">${fmtSign(st.bss_v4)}</span></div>
+        <div class="stat"><span class="sk">v3 Disc BSS</span><span class="sv">${fmtSign(st.bss_v3)}</span></div>
+        <div class="stat"><span class="sk">WPC 09Z BSS</span><span class="sv">${fmtSign(st.bss_wpc)}</span></div>
+        <div class="stat"><span class="sk">v4 − WPC</span><span class="sv ${dWpc===null?'':(dWpc>=0?'pos':'neg')}">${fmtSign(dWpc)}</span></div>
+        <div class="stat"><span class="sk">v4 − v3 (AIFS)</span><span class="sv ${dV3===null?'':(dV3>=0?'pos':'neg')}">${fmtSign(dV3)}</span></div>
+        <div class="stat"><span class="sk">Flash LSR / HI</span><span class="sv">${c.lsrf_obs} / ${c.hi_obs}</span></div>
+      `;
+      syncOverlays();
+    }
+
+    function syncOverlays() {
+      document.getElementById('btnUfvsOv').classList.toggle('active', showUfvsOv);
+      document.getElementById('ovLegend').style.display = showUfvsOv ? 'flex' : 'none';
+      ['v4', 'v3', 'wpc'].forEach(k => {
+        document.getElementById(`ov_ufvs_${k}`).style.display = showUfvsOv ? 'block' : 'none';
+      });
+      document.getElementById('btnCwa').classList.toggle('active', showCwa && !cwaMissing);
+      ['v4', 'v3', 'wpc', 'obs'].forEach(k => {
+        document.getElementById(`ov_cwa_${k}`).style.display = (showCwa && !cwaMissing) ? 'block' : 'none';
       });
     }
 
-    function renderCurrent() {
-      const img = document.getElementById('caseImg');
-      const em  = document.getElementById('emptyMsg');
-      const sc  = document.getElementById('scorecard');
+    function toggleUfvsOverlay() { showUfvsOv = !showUfvsOv; localStorage.setItem('arch_ufvs_ov', showUfvsOv ? '1' : '0'); syncOverlays(); }
+    function toggleCwa() { showCwa = !showCwa; localStorage.setItem('arch_show_cwa', showCwa ? '1' : '0'); syncOverlays(); }
 
-      if (!filtered.length) {
-        img.style.display = 'none';
-        em.style.display = 'block';
-        sc.style.display = 'none';
-        document.getElementById('btnPrev').disabled = true;
-        document.getElementById('btnNext').disabled = true;
-        return;
-      }
+    function setFocus(panelKey) {
+      focusPanel = panelKey;
+      const stage = document.getElementById('gridStage');
+      stage.classList.toggle('focus-mode', !!focusPanel);
+      document.getElementById('btnResetFocus').style.display = focusPanel ? 'inline-block' : 'none';
+      ['v4', 'v3', 'wpc', 'obs'].forEach(k => {
+        document.getElementById(`card_${k}`).classList.toggle('hidden-panel', !!focusPanel && focusPanel !== k);
+      });
+    }
+    function toggleFocus(panelKey) { setFocus(focusPanel === panelKey ? null : panelKey); }
 
-      img.style.display = 'block';
-      em.style.display = 'none';
-      sc.style.display = 'flex';
-
-      const c = filtered[curIdx];
-      document.getElementById('caseSelect').value = String(curIdx);
-      document.getElementById('btnPrev').disabled = (curIdx <= 0);
-      document.getElementById('btnNext').disabled = (curIdx >= filtered.length - 1);
-
-      img.src = c.img;
-      preloadAround(curIdx);
-
-      const diffCls = c.bss_diff_wpc >= 0 ? 'pos' : 'neg';
-      const csiL = c.slgt_csi_lgb !== null ? c.slgt_csi_lgb.toFixed(2) : 'n/a';
-      const csiW = c.slgt_csi_wpc !== null ? c.slgt_csi_wpc.toFixed(2) : 'n/a';
-
-      document.getElementById('statLeft').innerHTML = `
-        <div class="stat"><span class="stat-k">Valid Ending</span><span class="stat-v">${c.valid_end} (Day ${c.lead_day})</span></div>
-        <div class="stat"><span class="stat-k">LGB v2 BSS</span><span class="stat-v">${fmtSign(c.bss_lgb)}</span></div>
-        <div class="stat"><span class="stat-k">WPC BSS</span><span class="stat-v">${fmtSign(c.bss_wpc)}</span></div>
-        <div class="stat"><span class="stat-k">CSU BSS</span><span class="stat-v">${fmtSign(c.bss_csu)}</span></div>
-        <div class="stat"><span class="stat-k">LGB − WPC</span><span class="stat-v ${diffCls}">${fmtSign(c.bss_diff_wpc)}</span></div>
-        <div class="stat"><span class="stat-k">SLGT CSI (LGB/WPC)</span><span class="stat-v">${csiL} / ${csiW}</span></div>
-        <div class="stat"><span class="stat-k">Obs (LSR / High-Imp)</span><span class="stat-v">${c.lsrf_obs} / ${c.hi_obs}</span></div>
-      `;
-
-      const regBadges = (c.regions && c.regions.length)
-        ? c.regions.map(r => `<span class="badge">${r}</span>`).join('')
-        : '<span class="badge">CONUS</span>';
-      document.getElementById('statRight').innerHTML =
-        `<span class="badge badge-${c.max_tier}">${c.max_tier}</span>${regBadges}`;
+    function setLead(d) { curLead = d; renderLeadFrame(); }
+    function stepLead(delta) {
+      let n = curLead - delta;
+      if (n < 1) n = 5;
+      if (n > 5) n = 1;
+      setLead(n);
     }
 
-    function onSelectCase() {
-      curIdx = parseInt(document.getElementById('caseSelect').value, 10) || 0;
-      renderCurrent();
+    function stopLoop() {
+      if (loopTimer) { clearInterval(loopTimer); loopTimer = null; }
+      const b = document.getElementById('btnPlay');
+      if (b) { b.classList.remove('playing'); b.textContent = '▶ Loop D5→D1'; }
+    }
+    function togglePlay() {
+      if (loopTimer) { stopLoop(); return; }
+      const b = document.getElementById('btnPlay');
+      b.classList.add('playing'); b.textContent = '⏸ Pause';
+      curLead = 5; renderLeadFrame();
+      loopTimer = setInterval(() => {
+        curLead = (curLead <= 1) ? 5 : (curLead - 1);
+        renderLeadFrame();
+      }, 1100);
     }
 
-    function stepCase(delta) {
-      const nxt = curIdx + delta;
-      if (nxt >= 0 && nxt < filtered.length) {
-        curIdx = nxt;
-        renderCurrent();
-      }
-    }
-
-    function randomCase() {
-      if (filtered.length <= 1) return;
-      let r = curIdx;
-      while (r === curIdx) r = Math.floor(Math.random() * filtered.length);
-      curIdx = r;
-      renderCurrent();
-    }
+    function onCaseSelect() { stopLoop(); curCaseIdx = parseInt(document.getElementById('caseSelect').value, 10) || 0; renderCase(); }
+    function stepCase(d) { const n = curCaseIdx + d; if (n >= 0 && n < filtered.length) { stopLoop(); curCaseIdx = n; renderCase(); } }
+    function randomCase() { if (filtered.length <= 1) return; stopLoop(); let r = curCaseIdx; while (r === curCaseIdx) r = Math.floor(Math.random() * filtered.length); curCaseIdx = r; renderCase(); }
 
     document.addEventListener('keydown', e => {
       if (e.ctrlKey || e.metaKey || e.altKey) return;
-      if (e.key === 'ArrowLeft')  { e.preventDefault(); stepCase(-1); }
-      if (e.key === 'ArrowRight') { e.preventDefault(); stepCase(1); }
-      if (e.key === 'r' || e.key === 'R') { randomCase(); }
+      if (e.key >= '1' && e.key <= '5') { e.preventDefault(); stopLoop(); setLead(parseInt(e.key, 10)); return; }
+      if (e.key === 'ArrowRight') { e.preventDefault(); stopLoop(); stepLead(1); }
+      if (e.key === 'ArrowLeft')  { e.preventDefault(); stopLoop(); stepLead(-1); }
+      if (e.key === 'ArrowUp')    { e.preventDefault(); stepCase(-1); }
+      if (e.key === 'ArrowDown')  { e.preventDefault(); stepCase(1); }
+      if (e.key === ' ')          { e.preventDefault(); togglePlay(); }
+      if (e.key === 'u' || e.key === 'U') toggleUfvsOverlay();
+      if (e.key === 'c' || e.key === 'C') toggleCwa();
+      if (e.key === 'Escape' && focusPanel) setFocus(null);
     });
-
     init();
   </script>
 </body>
