@@ -137,7 +137,7 @@ def make_http_session():
     )
     adapter = HTTPAdapter(pool_connections=16, pool_maxsize=16, max_retries=retry)
     session.mount("https://", adapter)
-    session.headers.update({"User-Agent": "ECMWF-IFS-ERO-Viewer/4.2"})
+    session.headers.update({"User-Agent": "ECMWF-IFS-ERO-Viewer/4.3"})
     return session
 
 
@@ -363,7 +363,7 @@ def ensure_cwa_overlay():
 
 def render_snow_mask_overlay(tp_start_in, tp_end_in, sf_start_in, sf_end_in, conus_mask, lon_2d, lat_2d, filename, out_dir):
     """
-    Renders a pixel-locked transparent RGBA snowmask overlay for ML ERO maps (v4/v4 Impact/v3).
+    Renders a pixel-locked transparent RGBA snowmask overlay for ML ERO maps (v4/v4 Blend/v4 Impact/v3).
     Dims & hatches CONUS land areas where 50-member IFS ensemble-mean snowfall accounts for
     >= 50% of 24-hr QPF (>= 0.10" total) AND mean liquid rain (tp - sf) < 2.0".
     """
@@ -1153,7 +1153,7 @@ def process_ensemble_cycle(
         if aifs_by_period is not None:
             print(f"  [AIFS Live] Fetched AIFS Single + {n_aifs_m}m ENS QPF (Days 1–5) in {time.time() - t_aifs:.1f}s")
         else:
-            print(f"  [AIFS Live] AIFS not yet ready for {cycle_id}; skipping v4 / v4 Impact for this cycle (v3 unaffected).")
+            print(f"  [AIFS Live] AIFS not yet ready for {cycle_id}; skipping v4 / v4 Blend / v4 Impact for this cycle (v3 unaffected).")
 
     prev_q24_mean_land = []
     prev_q24_150max_land = []
@@ -1436,7 +1436,7 @@ def process_ensemble_cycle(
             f"{p_id}_ffi_prob2.png", current_run_dir, plot_type="prob"
         )
 
-        # 9. LightGBM Calibrated Excessive Rainfall Probabilities (v3 +FFG, v4 +AIFS, & v4 Impact)
+        # 9. LightGBM Calibrated Excessive Rainfall Probabilities (v3 +FFG, v4 +AIFS, v4 Impact, & v4 Blend)
         if (ml_bundle_v3 is not None or ml_bundle_v3_imp is not None) and st["tp_start"] is not None and st["tp_end"] is not None:
             q3_mean = neigh_qpf.mean(axis=0)
             q3_std = neigh_qpf.std(axis=0)
@@ -1623,6 +1623,20 @@ def process_ensemble_cycle(
                     cbar_label="Calibrated 40-km Flash Flood Impact Probability — LSR + FFW (%)",
                 )
 
+            # 9d. LightGBM v4 Blend (50/50 Linear Average: Standard v4 + v4 Impact)
+            if ml_prob_v4 is not None and ml_prob_v4_imp is not None:
+                ml_prob_v4_blend = (0.5 * ml_prob_v4 + 0.5 * ml_prob_v4_imp).astype(np.float32)
+                sub_title_blend = (
+                    f"{p['name']} (Day {p['day_num']}: F{p['f_start']:03d}–F{p['f_end']:03d}) | "
+                    f"{valid_str} | FFG: {ffg_ts} | +AIFS | 50/50 Blend (v4 + v4 Impact)"
+                )
+                render_ml_ero_plot(
+                    ml_prob_v4_blend, conus_mask, non_us_geoms, lon_2d, lat_2d,
+                    f"ECMWF IFS {init_lbl}: ML Excessive Rainfall Blend (50/50 v4 + v4 Impact)",
+                    sub_title_blend, f"{p_id}_ml_ero_v4_blend.png", current_run_dir,
+                    cbar_label="50/50 Blended 40-km Excessive Rainfall Probability — UFVS + Impact (%)",
+                )
+
             if cycle_hr == 0 and ml_prob_v3 is not None and ml_prob_v4 is not None:
                 pending_00z_cache.append((
                     int(p["day_num"]),
@@ -1758,6 +1772,7 @@ def update_manifest_and_html():
                 "det_complete": bool(status.get("det_complete", False)),
                 "has_v3": (RUNS_DIR / r / "p1_ml_ero_v3.png").exists(),
                 "has_v4": (RUNS_DIR / r / "p1_ml_ero_v4.png").exists(),
+                "has_v4_blend": (RUNS_DIR / r / "p1_ml_ero_v4_blend.png").exists(),
                 "has_v4_impact": (RUNS_DIR / r / "p1_ml_ero_v4_impact.png").exists(),
                 "has_snow_mask": (RUNS_DIR / r / "p1_snow_mask.png").exists(),
                 "periods": [
@@ -1870,6 +1885,9 @@ def build_frontend_html(dest_path, has_archive=False):
     .btn-ml-imp { background: #134e4a; border-color: #14b8a6; color: #99f6e4; }
     .btn-ml-imp:hover:not(:disabled) { background: #0f766e; color: #fff; }
     .btn-ml-imp.active { background: #0d9488; border-color: #5eead4; color: #fff; box-shadow: 0 0 8px rgba(20, 184, 166, 0.45); }
+    .btn-ml-blend { background: linear-gradient(135deg, #3b0764, #134e4a); border-color: #38bdf8; color: #e0f2fe; }
+    .btn-ml-blend:hover:not(:disabled) { background: linear-gradient(135deg, #6b21a8, #0f766e); color: #fff; }
+    .btn-ml-blend.active { background: linear-gradient(135deg, #7c3aed, #0d9488); border-color: #7dd3fc; color: #fff; box-shadow: 0 0 8px rgba(56, 189, 248, 0.45); }
     .btn-snow { background: #172554; color: #bfdbfe; border-color: #1e40af; }
     .btn-snow:hover:not(:disabled) { background: #1d4ed8; color: #fff; }
     .btn-snow.active { background: #0369a1; border-color: #7dd3fc; color: #fff; }
@@ -2032,7 +2050,7 @@ def build_frontend_html(dest_path, has_archive=False):
   <div class="header">
     <div class="header-titles">
       <h2>ECMWF IFS Day 1–5 Excessive Rainfall &amp; Moisture Guidance</h2>
-      <p id="subStatus">50-Member 0.25° IFS + LightGBM ML ERO (v4 +AIFS / v4 Impact / v3 +FFG) + 9 km (0.1°) Deterministic IFS</p>
+      <p id="subStatus">50-Member 0.25° IFS + LightGBM ML ERO (v4 +AIFS / v4 Blend / v4 Impact / v3 +FFG) + 9 km (0.1°) Deterministic IFS</p>
     </div>
     <div class="btn-group">
       <span class="group-label">View:</span>
@@ -2081,7 +2099,7 @@ __ARCHIVE_BTN__      <button class="btn btn-help" onclick="toggleHelpModal(true)
              onload="onSnowLoad('Primary')" onerror="onSnowError('Primary')">
         <img id="cwaPrimary" class="cwa-overlay" src="cwa_overlay.png" alt="" onerror="cwaOverlayMissing=true; syncCwaOverlays();">
       </div>
-      <div id="errPrimary" class="img-fallback">Graphic not available for this archived cycle (e.g., pre-v4 Impact run — select a newer cycle).</div>
+      <div id="errPrimary" class="img-fallback">Graphic not available for this archived cycle (e.g., pre-v4 Blend/Impact run — select a newer cycle).</div>
     </div>
 
     <div class="viewer-card" id="cardSecondary" style="display:none;">
@@ -2100,7 +2118,7 @@ __ARCHIVE_BTN__      <button class="btn btn-help" onclick="toggleHelpModal(true)
              onload="onSnowLoad('Secondary')" onerror="onSnowError('Secondary')">
         <img id="cwaSecondary" class="cwa-overlay" src="cwa_overlay.png" alt="" onerror="cwaOverlayMissing=true; syncCwaOverlays();">
       </div>
-      <div id="errSecondary" class="img-fallback">Graphic not available for this archived cycle (e.g., pre-v4 Impact run — select a newer cycle).</div>
+      <div id="errSecondary" class="img-fallback">Graphic not available for this archived cycle (e.g., pre-v4 Blend/Impact run — select a newer cycle).</div>
     </div>
   </div>
 
@@ -2112,9 +2130,12 @@ __ARCHIVE_BTN__      <button class="btn btn-help" onclick="toggleHelpModal(true)
       </div>
       <div class="help-grid">
         <div class="help-section">
-          <h4>🤖 ML ERO — LightGBM v4 (+AIFS), v4 Impact (LSR+FFW), &amp; v3 (+FFG)</h4>
+          <h4>🤖 ML ERO — LightGBM v4 (+AIFS), v4 Blend, v4 Impact (LSR+FFW), &amp; v3 (+FFG)</h4>
           <div class="help-item">
             <b>LightGBM v4 (+AIFS, Default):</b> Full UFVS-calibrated Excessive Rainfall Guidance using a 2nd-stage residual nudger (<code>logit(v4) = logit(v3_raw) + Δ_AIFS</code>) driven by real-time <b>ECMWF AIFS Single + AIFS-ENS 6-hr/24-hr QPF</b>, AIFS-to-IFS axis-disagreement ratios, FFG ratios, and QPF-free environmental context (<code>FFEI</code> &amp; <code>MUCAPE</code>). Trained against impact-weighted WPC UFVS observations (Flash LSR = 1.00, Dual ST4&gt;FFG &amp; ARI = 0.80, Single FFG/ARI = 0.45, Flood LSR/USGS = 0.25).
+          </div>
+          <div class="help-item">
+            <b>LightGBM v4 Blend (50/50 Linear Average):</b> Equal average of Standard <code>v4 (+AIFS)</code> and <code>v4 Impact</code>. Keeps full weight on warned/LSR flash flood cores while halving unwarned FFG/ARI-only exceedances—useful for cooling chronic West Coast / regional hot spots without sacrificing broad POD.
           </div>
           <div class="help-item">
             <b>LightGBM v4 Impact (ERO Floor — LSR + FFW Only):</b> Same IFS + FFG + AIFS two-stage architecture, retrained exclusively on real-world flash flood impacts: <b>Flash Flood LSRs (1.00)</b>, <b>Considerable / Emergency FFWs (1.00)</b>, and <b>Base FFWs (0.60)</b>, excluding pure FFG/ARI exceedances. Runs cooler with lower POD but very low FAR—best used in <b>Split View (<code>S</code>)</b> beside Standard <code>v4 (+AIFS)</code> as a high-confidence <b>ERO floor</b> to separate true impact corridors from FFG/ARI-driven hot spots.
@@ -2208,7 +2229,7 @@ __ARCHIVE_BTN__      <button class="btn btn-help" onclick="toggleHelpModal(true)
       Secondary: { runId: '', periodId: '', prod: '' }
     };
     const preloadedImages = new Map();
-    const ML_PROD_IDS = new Set(['ml_ero_v4', 'ml_ero_v4_impact', 'ml_ero_v3']);
+    const ML_PROD_IDS = new Set(['ml_ero_v4', 'ml_ero_v4_blend', 'ml_ero_v4_impact', 'ml_ero_v3']);
 
     const PRODUCT_GROUPS = [
       // ROW 1: Raw Fields (QPF -> MUCAPE -> CAPE FC -> MFC -> PW)
@@ -2274,14 +2295,15 @@ __ARCHIVE_BTN__      <button class="btn btn-help" onclick="toggleHelpModal(true)
         ]
       },
 
-      // ROW 3: ML ERO (v4 default + v4 Impact floor + v3) & Composites
+      // ROW 3: ML ERO (v4 default + v4 Blend + v4 Impact floor + v3) & Composites
       {
         group: 'ML ERO',
         isMl: true,
         items: [
-          { id: 'ml_ero_v4',        name: 'v4 (+AIFS)', fullName: 'ML ERO Probability (LightGBM v4 +FFG +AIFS)',          isMlV4Btn: true },
-          { id: 'ml_ero_v4_impact', name: 'v4 Impact',  fullName: 'ML Impact Floor (LightGBM v4 Impact — LSR + FFW)',     isMlImpBtn: true },
-          { id: 'ml_ero_v3',        name: 'v3 (+FFG)',  fullName: 'ML ERO Probability (LightGBM v3 +FFG)',                isMlV3Btn: true }
+          { id: 'ml_ero_v4',        name: 'v4 (+AIFS)', fullName: 'ML ERO Probability (LightGBM v4 +FFG +AIFS)',      isMlV4Btn: true },
+          { id: 'ml_ero_v4_blend',  name: 'v4 Blend',   fullName: 'ML ERO Blend (50/50 Standard v4 + v4 Impact)',     isMlBlendBtn: true },
+          { id: 'ml_ero_v4_impact', name: 'v4 Impact',  fullName: 'ML Impact Floor (LightGBM v4 Impact — LSR + FFW)', isMlImpBtn: true },
+          { id: 'ml_ero_v3',        name: 'v3 (+FFG)',  fullName: 'ML ERO Probability (LightGBM v3 +FFG)',            isMlV3Btn: true }
         ]
       },
       {
@@ -2398,7 +2420,7 @@ __ARCHIVE_BTN__      <button class="btn btn-help" onclick="toggleHelpModal(true)
         const btns = grp.items.map(it => {
           const extraCls = it.isDet
             ? ' btn-det'
-            : (it.isMlV4Btn ? ' btn-ml-v4' : (it.isMlImpBtn ? ' btn-ml-imp' : (it.isMlV3Btn ? ' btn-ml-v3' : '')));
+            : (it.isMlV4Btn ? ' btn-ml-v4' : (it.isMlBlendBtn ? ' btn-ml-blend' : (it.isMlImpBtn ? ' btn-ml-imp' : (it.isMlV3Btn ? ' btn-ml-v3' : ''))));
           const actCls = it.id === currentProd ? ' active' : '';
           return `<button class="btn${extraCls}${actCls}" data-prod="${it.id}" onclick="setProduct(this)">${it.name}</button>`;
         }).join('');
@@ -2428,7 +2450,7 @@ __ARCHIVE_BTN__      <button class="btn btn-help" onclick="toggleHelpModal(true)
 
         if (manifest.updated_utc) {
           document.getElementById('subStatus').textContent =
-            `50-Member 0.25° IFS + LightGBM ML ERO (v4 +AIFS / v4 Impact / v3 +FFG) + 9 km (0.1°) Deterministic IFS  |  Last Checked: ${manifest.updated_utc}`;
+            `50-Member 0.25° IFS + LightGBM ML ERO (v4 +AIFS / v4 Blend / v4 Impact / v3 +FFG) + 9 km (0.1°) Deterministic IFS  |  Last Checked: ${manifest.updated_utc}`;
         }
 
         currentRunId = manifest.latest || manifest.runs[0].id;
@@ -2436,6 +2458,8 @@ __ARCHIVE_BTN__      <button class="btn btn-help" onclick="toggleHelpModal(true)
 
         if (activeRun.has_v4) {
           currentProd = 'ml_ero_v4';
+        } else if (activeRun.has_v4_blend) {
+          currentProd = 'ml_ero_v4_blend';
         } else if (activeRun.has_v4_impact) {
           currentProd = 'ml_ero_v4_impact';
         } else if (activeRun.has_v3) {
@@ -2487,16 +2511,16 @@ __ARCHIVE_BTN__      <button class="btn btn-help" onclick="toggleHelpModal(true)
       document.getElementById('pane1Period').value = currentPeriod;
       document.getElementById('pane1Prod').value = currentProd;
 
-      // Smart side-by-side comparison: pair Standard v4 <-> v4 Impact (ERO floor) automatically!
+      // Smart side-by-side comparison: pair Standard v4 <-> v4 Blend automatically!
       const isMlProd = ML_PROD_IDS.has(currentProd);
-      if (isMlProd && (activeRun.has_v4 || activeRun.has_v4_impact || activeRun.has_v3)) {
+      if (isMlProd && (activeRun.has_v4 || activeRun.has_v4_blend || activeRun.has_v4_impact || activeRun.has_v3)) {
         let peerProd = null;
         if (currentProd === 'ml_ero_v4') {
-          peerProd = activeRun.has_v4_impact ? 'ml_ero_v4_impact' : (activeRun.has_v3 ? 'ml_ero_v3' : null);
-        } else if (currentProd === 'ml_ero_v4_impact') {
+          peerProd = activeRun.has_v4_blend ? 'ml_ero_v4_blend' : (activeRun.has_v4_impact ? 'ml_ero_v4_impact' : (activeRun.has_v3 ? 'ml_ero_v3' : null));
+        } else if (currentProd === 'ml_ero_v4_blend' || currentProd === 'ml_ero_v4_impact') {
           peerProd = activeRun.has_v4 ? 'ml_ero_v4' : (activeRun.has_v3 ? 'ml_ero_v3' : null);
         } else if (currentProd === 'ml_ero_v3') {
-          peerProd = activeRun.has_v4 ? 'ml_ero_v4' : (activeRun.has_v4_impact ? 'ml_ero_v4_impact' : null);
+          peerProd = activeRun.has_v4 ? 'ml_ero_v4' : (activeRun.has_v4_blend ? 'ml_ero_v4_blend' : (activeRun.has_v4_impact ? 'ml_ero_v4_impact' : null));
         }
         if (peerProd) {
           document.getElementById('pane2Run').value = activeRun.id;
@@ -2576,6 +2600,7 @@ __ARCHIVE_BTN__      <button class="btn btn-help" onclick="toggleHelpModal(true)
       PRODUCTS.forEach(p => {
         if (p.id === 'ml_ero_v3' && !runObj.has_v3) return;
         if (p.id === 'ml_ero_v4' && !runObj.has_v4) return;
+        if (p.id === 'ml_ero_v4_blend' && !runObj.has_v4_blend) return;
         if (p.id === 'ml_ero_v4_impact' && !runObj.has_v4_impact) return;
         runObj.periods.forEach(pr => {
           const u = getImageUrl(runId, pr.id, p.id);
