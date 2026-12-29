@@ -1,14 +1,15 @@
 {
-  "updated_utc": "2026-12-29 02:09 UTC",
+  "updated_utc": "2026-12-29 02:49 UTC",
   "latest": "20261228_18",
   "runs": [
     {
       "id": "20261228_18",
       "label": "2026-12-28 18z",
       "init": "2026-12-28T18:00:00Z",
-      "det_complete": false,
+      "det_complete": true,
       "has_v3": true,
       "has_v4": true,
+      "has_v4_blend": true,
       "has_v4_impact": true,
       "has_snow_mask": true,
       "periods": [
@@ -51,6 +52,7 @@
       "det_complete": true,
       "has_v3": true,
       "has_v4": true,
+      "has_v4_blend": false,
       "has_v4_impact": true,
       "has_snow_mask": true,
       "periods": [
@@ -93,6 +95,7 @@
       "det_complete": true,
       "has_v3": true,
       "has_v4": true,
+      "has_v4_blend": false,
       "has_v4_impact": false,
       "has_snow_mask": true,
       "periods": [
@@ -135,6 +138,7 @@
       "det_complete": true,
       "has_v3": true,
       "has_v4": true,
+      "has_v4_blend": false,
       "has_v4_impact": false,
       "has_snow_mask": true,
       "periods": [
@@ -177,6 +181,7 @@
       "det_complete": true,
       "has_v3": true,
       "has_v4": true,
+      "has_v4_blend": false,
       "has_v4_impact": false,
       "has_snow_mask": true,
       "periods": [
@@ -219,6 +224,7 @@
       "det_complete": true,
       "has_v3": true,
       "has_v4": true,
+      "has_v4_blend": false,
       "has_v4_impact": false,
       "has_snow_mask": true,
       "periods": [
@@ -261,6 +267,7 @@
       "det_complete": true,
       "has_v3": true,
       "has_v4": true,
+      "has_v4_blend": false,
       "has_v4_impact": false,
       "has_snow_mask": true,
       "periods": [
@@ -303,6 +310,7 @@
       "det_complete": true,
       "has_v3": true,
       "has_v4": true,
+      "has_v4_blend": false,
       "has_v4_impact": false,
       "has_snow_mask": true,
       "periods": [
@@ -345,6 +353,7 @@
       "det_complete": true,
       "has_v3": true,
       "has_v4": true,
+      "has_v4_blend": false,
       "has_v4_impact": false,
       "has_snow_mask": true,
       "periods": [
@@ -387,6 +396,7 @@
       "det_complete": true,
       "has_v3": true,
       "has_v4": true,
+      "has_v4_blend": false,
       "has_v4_impact": false,
       "has_snow_mask": true,
       "periods": [

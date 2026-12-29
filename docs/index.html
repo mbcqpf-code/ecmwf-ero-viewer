@@ -76,6 +76,9 @@
     .btn-ml-imp { background: #134e4a; border-color: #14b8a6; color: #99f6e4; }
     .btn-ml-imp:hover:not(:disabled) { background: #0f766e; color: #fff; }
     .btn-ml-imp.active { background: #0d9488; border-color: #5eead4; color: #fff; box-shadow: 0 0 8px rgba(20, 184, 166, 0.45); }
+    .btn-ml-blend { background: linear-gradient(135deg, #3b0764, #134e4a); border-color: #38bdf8; color: #e0f2fe; }
+    .btn-ml-blend:hover:not(:disabled) { background: linear-gradient(135deg, #6b21a8, #0f766e); color: #fff; }
+    .btn-ml-blend.active { background: linear-gradient(135deg, #7c3aed, #0d9488); border-color: #7dd3fc; color: #fff; box-shadow: 0 0 8px rgba(56, 189, 248, 0.45); }
     .btn-snow { background: #172554; color: #bfdbfe; border-color: #1e40af; }
     .btn-snow:hover:not(:disabled) { background: #1d4ed8; color: #fff; }
     .btn-snow.active { background: #0369a1; border-color: #7dd3fc; color: #fff; }
@@ -238,7 +241,7 @@
   <div class="header">
     <div class="header-titles">
       <h2>ECMWF IFS Day 1–5 Excessive Rainfall &amp; Moisture Guidance</h2>
-      <p id="subStatus">50-Member 0.25° IFS + LightGBM ML ERO (v4 +AIFS / v4 Impact / v3 +FFG) + 9 km (0.1°) Deterministic IFS</p>
+      <p id="subStatus">50-Member 0.25° IFS + LightGBM ML ERO (v4 +AIFS / v4 Blend / v4 Impact / v3 +FFG) + 9 km (0.1°) Deterministic IFS</p>
     </div>
     <div class="btn-group">
       <span class="group-label">View:</span>
@@ -288,7 +291,7 @@
              onload="onSnowLoad('Primary')" onerror="onSnowError('Primary')">
         <img id="cwaPrimary" class="cwa-overlay" src="cwa_overlay.png" alt="" onerror="cwaOverlayMissing=true; syncCwaOverlays();">
       </div>
-      <div id="errPrimary" class="img-fallback">Graphic not available for this archived cycle (e.g., pre-v4 Impact run — select a newer cycle).</div>
+      <div id="errPrimary" class="img-fallback">Graphic not available for this archived cycle (e.g., pre-v4 Blend/Impact run — select a newer cycle).</div>
     </div>
 
     <div class="viewer-card" id="cardSecondary" style="display:none;">
@@ -307,7 +310,7 @@
              onload="onSnowLoad('Secondary')" onerror="onSnowError('Secondary')">
         <img id="cwaSecondary" class="cwa-overlay" src="cwa_overlay.png" alt="" onerror="cwaOverlayMissing=true; syncCwaOverlays();">
       </div>
-      <div id="errSecondary" class="img-fallback">Graphic not available for this archived cycle (e.g., pre-v4 Impact run — select a newer cycle).</div>
+      <div id="errSecondary" class="img-fallback">Graphic not available for this archived cycle (e.g., pre-v4 Blend/Impact run — select a newer cycle).</div>
     </div>
   </div>
 
@@ -319,9 +322,12 @@
       </div>
       <div class="help-grid">
         <div class="help-section">
-          <h4>🤖 ML ERO — LightGBM v4 (+AIFS), v4 Impact (LSR+FFW), &amp; v3 (+FFG)</h4>
+          <h4>🤖 ML ERO — LightGBM v4 (+AIFS), v4 Blend, v4 Impact (LSR+FFW), &amp; v3 (+FFG)</h4>
           <div class="help-item">
             <b>LightGBM v4 (+AIFS, Default):</b> Full UFVS-calibrated Excessive Rainfall Guidance using a 2nd-stage residual nudger (<code>logit(v4) = logit(v3_raw) + Δ_AIFS</code>) driven by real-time <b>ECMWF AIFS Single + AIFS-ENS 6-hr/24-hr QPF</b>, AIFS-to-IFS axis-disagreement ratios, FFG ratios, and QPF-free environmental context (<code>FFEI</code> &amp; <code>MUCAPE</code>). Trained against impact-weighted WPC UFVS observations (Flash LSR = 1.00, Dual ST4&gt;FFG &amp; ARI = 0.80, Single FFG/ARI = 0.45, Flood LSR/USGS = 0.25).
+          </div>
+          <div class="help-item">
+            <b>LightGBM v4 Blend (50/50 Linear Average):</b> Equal average of Standard <code>v4 (+AIFS)</code> and <code>v4 Impact</code>. Keeps full weight on warned/LSR flash flood cores while halving unwarned FFG/ARI-only exceedances—useful for cooling chronic West Coast / regional hot spots without sacrificing broad POD.
           </div>
           <div class="help-item">
             <b>LightGBM v4 Impact (ERO Floor — LSR + FFW Only):</b> Same IFS + FFG + AIFS two-stage architecture, retrained exclusively on real-world flash flood impacts: <b>Flash Flood LSRs (1.00)</b>, <b>Considerable / Emergency FFWs (1.00)</b>, and <b>Base FFWs (0.60)</b>, excluding pure FFG/ARI exceedances. Runs cooler with lower POD but very low FAR—best used in <b>Split View (<code>S</code>)</b> beside Standard <code>v4 (+AIFS)</code> as a high-confidence <b>ERO floor</b> to separate true impact corridors from FFG/ARI-driven hot spots.
@@ -415,7 +421,7 @@
       Secondary: { runId: '', periodId: '', prod: '' }
     };
     const preloadedImages = new Map();
-    const ML_PROD_IDS = new Set(['ml_ero_v4', 'ml_ero_v4_impact', 'ml_ero_v3']);
+    const ML_PROD_IDS = new Set(['ml_ero_v4', 'ml_ero_v4_blend', 'ml_ero_v4_impact', 'ml_ero_v3']);
 
     const PRODUCT_GROUPS = [
       // ROW 1: Raw Fields (QPF -> MUCAPE -> CAPE FC -> MFC -> PW)
@@ -481,14 +487,15 @@
         ]
       },
 
-      // ROW 3: ML ERO (v4 default + v4 Impact floor + v3) & Composites
+      // ROW 3: ML ERO (v4 default + v4 Blend + v4 Impact floor + v3) & Composites
       {
         group: 'ML ERO',
         isMl: true,
         items: [
-          { id: 'ml_ero_v4',        name: 'v4 (+AIFS)', fullName: 'ML ERO Probability (LightGBM v4 +FFG +AIFS)',          isMlV4Btn: true },
-          { id: 'ml_ero_v4_impact', name: 'v4 Impact',  fullName: 'ML Impact Floor (LightGBM v4 Impact — LSR + FFW)',     isMlImpBtn: true },
-          { id: 'ml_ero_v3',        name: 'v3 (+FFG)',  fullName: 'ML ERO Probability (LightGBM v3 +FFG)',                isMlV3Btn: true }
+          { id: 'ml_ero_v4',        name: 'v4 (+AIFS)', fullName: 'ML ERO Probability (LightGBM v4 +FFG +AIFS)',      isMlV4Btn: true },
+          { id: 'ml_ero_v4_blend',  name: 'v4 Blend',   fullName: 'ML ERO Blend (50/50 Standard v4 + v4 Impact)',     isMlBlendBtn: true },
+          { id: 'ml_ero_v4_impact', name: 'v4 Impact',  fullName: 'ML Impact Floor (LightGBM v4 Impact — LSR + FFW)', isMlImpBtn: true },
+          { id: 'ml_ero_v3',        name: 'v3 (+FFG)',  fullName: 'ML ERO Probability (LightGBM v3 +FFG)',            isMlV3Btn: true }
         ]
       },
       {
@@ -605,7 +612,7 @@
         const btns = grp.items.map(it => {
           const extraCls = it.isDet
             ? ' btn-det'
-            : (it.isMlV4Btn ? ' btn-ml-v4' : (it.isMlImpBtn ? ' btn-ml-imp' : (it.isMlV3Btn ? ' btn-ml-v3' : '')));
+            : (it.isMlV4Btn ? ' btn-ml-v4' : (it.isMlBlendBtn ? ' btn-ml-blend' : (it.isMlImpBtn ? ' btn-ml-imp' : (it.isMlV3Btn ? ' btn-ml-v3' : ''))));
           const actCls = it.id === currentProd ? ' active' : '';
           return `<button class="btn${extraCls}${actCls}" data-prod="${it.id}" onclick="setProduct(this)">${it.name}</button>`;
         }).join('');
@@ -635,7 +642,7 @@
 
         if (manifest.updated_utc) {
           document.getElementById('subStatus').textContent =
-            `50-Member 0.25° IFS + LightGBM ML ERO (v4 +AIFS / v4 Impact / v3 +FFG) + 9 km (0.1°) Deterministic IFS  |  Last Checked: ${manifest.updated_utc}`;
+            `50-Member 0.25° IFS + LightGBM ML ERO (v4 +AIFS / v4 Blend / v4 Impact / v3 +FFG) + 9 km (0.1°) Deterministic IFS  |  Last Checked: ${manifest.updated_utc}`;
         }
 
         currentRunId = manifest.latest || manifest.runs[0].id;
@@ -643,6 +650,8 @@
 
         if (activeRun.has_v4) {
           currentProd = 'ml_ero_v4';
+        } else if (activeRun.has_v4_blend) {
+          currentProd = 'ml_ero_v4_blend';
         } else if (activeRun.has_v4_impact) {
           currentProd = 'ml_ero_v4_impact';
         } else if (activeRun.has_v3) {
@@ -694,16 +703,16 @@
       document.getElementById('pane1Period').value = currentPeriod;
       document.getElementById('pane1Prod').value = currentProd;
 
-      // Smart side-by-side comparison: pair Standard v4 <-> v4 Impact (ERO floor) automatically!
+      // Smart side-by-side comparison: pair Standard v4 <-> v4 Blend automatically!
       const isMlProd = ML_PROD_IDS.has(currentProd);
-      if (isMlProd && (activeRun.has_v4 || activeRun.has_v4_impact || activeRun.has_v3)) {
+      if (isMlProd && (activeRun.has_v4 || activeRun.has_v4_blend || activeRun.has_v4_impact || activeRun.has_v3)) {
         let peerProd = null;
         if (currentProd === 'ml_ero_v4') {
-          peerProd = activeRun.has_v4_impact ? 'ml_ero_v4_impact' : (activeRun.has_v3 ? 'ml_ero_v3' : null);
-        } else if (currentProd === 'ml_ero_v4_impact') {
+          peerProd = activeRun.has_v4_blend ? 'ml_ero_v4_blend' : (activeRun.has_v4_impact ? 'ml_ero_v4_impact' : (activeRun.has_v3 ? 'ml_ero_v3' : null));
+        } else if (currentProd === 'ml_ero_v4_blend' || currentProd === 'ml_ero_v4_impact') {
           peerProd = activeRun.has_v4 ? 'ml_ero_v4' : (activeRun.has_v3 ? 'ml_ero_v3' : null);
         } else if (currentProd === 'ml_ero_v3') {
-          peerProd = activeRun.has_v4 ? 'ml_ero_v4' : (activeRun.has_v4_impact ? 'ml_ero_v4_impact' : null);
+          peerProd = activeRun.has_v4 ? 'ml_ero_v4' : (activeRun.has_v4_blend ? 'ml_ero_v4_blend' : (activeRun.has_v4_impact ? 'ml_ero_v4_impact' : null));
         }
         if (peerProd) {
           document.getElementById('pane2Run').value = activeRun.id;
@@ -783,6 +792,7 @@
       PRODUCTS.forEach(p => {
         if (p.id === 'ml_ero_v3' && !runObj.has_v3) return;
         if (p.id === 'ml_ero_v4' && !runObj.has_v4) return;
+        if (p.id === 'ml_ero_v4_blend' && !runObj.has_v4_blend) return;
         if (p.id === 'ml_ero_v4_impact' && !runObj.has_v4_impact) return;
         runObj.periods.forEach(pr => {
           const u = getImageUrl(runId, pr.id, p.id);
