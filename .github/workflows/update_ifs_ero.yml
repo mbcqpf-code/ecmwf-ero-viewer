@@ -36,6 +36,7 @@ jobs:
           sudo apt-get install -y -qq libeccodes-dev libgeos-dev libproj-dev proj-bin
           pip install --upgrade pip
           pip install -r requirements.txt
+          pip install -q pyshp
 
       - name: Run ECMWF IFS ERO generator
         env:
@@ -43,15 +44,24 @@ jobs:
         run: |
           python generate_ifs_ero_viewer.py
 
-      - name: Commit and push updated docs/ to main
+      - name: Update Day 5-to-1 verification archive
+        env:
+          PYTHONUNBUFFERED: "1"
+        run: |
+          python archive_updater.py
+
+      - name: Commit and push updated docs/ and pending archive cache to main
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add docs/
+          git add -A docs/
+          if [ -d data/archive_pending ]; then
+            git add -A data/archive_pending/
+          fi
           if ! git diff --staged --quiet; then
-            git commit -m "Update IFS ERO graphics (${{ github.run_number }})"
+            git commit -m "Update IFS ERO graphics & archive (${{ github.run_number }})"
             git pull --rebase origin main
             git push origin main
           else
-            echo "No new graphics to commit."
+            echo "No new graphics or archive updates to commit."
           fi
